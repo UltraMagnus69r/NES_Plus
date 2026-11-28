@@ -4,6 +4,8 @@ mod anim_ui;
 mod pipeline_ui;
 #[path = "reference_ui.rs"]
 mod reference_ui;
+#[path = "startup_ui.rs"]
+mod startup_ui;
 #[path = "ui_assets.rs"]
 mod ui_assets;
 #[path = "unmaker/mod.rs"]
@@ -13,6 +15,7 @@ use crate::audio_out;
 use crate::export_game;
 use crate::keys::KeyFile;
 use crate::net::{self, AssistDone, ImageDone};
+use crate::startup::ShellSurface;
 use eframe::egui::{
     self, Color32, FontId, Pos2, Rect, RichText, Sense, TextureHandle, TextureOptions, Vec2,
 };
@@ -207,6 +210,10 @@ pub struct NestApp {
     dirty: bool,
     stamp_at: Instant,
     import_kind: AssetKind,
+    /// R4.3: StartupSelection on normal launch; Workspace after UnMake/Make.
+    shell_surface: ShellSurface,
+    /// True after Menu → Choose Workspace until the next UnMake/Make pick.
+    startup_return_notice: bool,
     workspace: Workspace,
     unmaker: UnmakerView,
     drawer_open: bool,
@@ -409,6 +416,8 @@ impl NestApp {
             dirty: false,
             stamp_at: Instant::now(),
             import_kind: AssetKind::Player,
+            shell_surface: ShellSurface::StartupSelection,
+            startup_return_notice: false,
             workspace: Workspace::Maker,
             unmaker: UnmakerView::Tiles,
             drawer_open: false,
@@ -500,6 +509,7 @@ impl NestApp {
                     self.image_busy = false;
                     self.image_status = "Added the sprite to the library.".into();
                     self.tab = Tab::Library;
+                    self.shell_surface = ShellSurface::Workspace;
                     self.workspace = Workspace::Unmaker;
                     self.unmaker = UnmakerView::Library;
                 }
@@ -678,7 +688,9 @@ fn fresh_project() -> Project {
 
 impl eframe::App for NestApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if self.workspace == Workspace::Unmaker {
+        if self.shell_surface == ShellSurface::StartupSelection {
+            ctx.set_visuals(studio::unmaker_visuals());
+        } else if self.workspace == Workspace::Unmaker {
             ctx.set_visuals(studio::unmaker_visuals());
         } else {
             ctx.set_visuals(studio::visuals());
@@ -711,6 +723,8 @@ impl eframe::App for NestApp {
             }
             self.apply_r1_tour(ctx);
             self.apply_r2_hooks();
+            // After tours / project / style hooks so they can bypass the chooser.
+            self.apply_startup_routing();
         }
         self.place_window_if_needed(ctx);
         self.handle_close_request(ctx);
@@ -728,14 +742,18 @@ impl eframe::App for NestApp {
         }
         self.ensure_textures(ctx);
         self.warm_anim_textures(ctx);
-        self.shell_bar(ctx);
-        let playing = self.workspace == Workspace::Maker && self.tab == Tab::Play;
-        if playing {
-            self.play_shell(ctx);
-        } else if self.workspace == Workspace::Maker {
-            self.maker_shell(ctx);
+        if self.shell_surface == ShellSurface::StartupSelection {
+            self.startup_shell(ctx);
         } else {
-            self.unmaker_studio(ctx);
+            self.shell_bar(ctx);
+            let playing = self.workspace == Workspace::Maker && self.tab == Tab::Play;
+            if playing {
+                self.play_shell(ctx);
+            } else if self.workspace == Workspace::Maker {
+                self.maker_shell(ctx);
+            } else {
+                self.unmaker_studio(ctx);
+            }
         }
         self.keys_window(ctx);
         self.image_window(ctx);
@@ -4439,6 +4457,7 @@ impl NestApp {
         self.saved_stamp = None;
         self.dirty = true;
         self.tab = Tab::Library;
+        self.shell_surface = ShellSurface::Workspace;
         self.workspace = Workspace::Unmaker;
         self.unmaker = UnmakerView::Library;
         self.status = "New project. Import a picture or open a cartridge, then save.".into();
@@ -5581,6 +5600,7 @@ impl NestApp {
             self.studio.state.tool = None;
         }
         self.workspace = next;
+        self.shell_surface = ShellSurface::Workspace;
         self.drawer_open = false;
     }
 
@@ -5588,10 +5608,12 @@ impl NestApp {
         if self.tab == Tab::Play {
             self.stop_music();
             self.tab = Tab::Courses;
+            self.shell_surface = ShellSurface::Workspace;
             self.workspace = Workspace::Maker;
             self.status = "Back in the editor. The test did not change the course.".into();
             return;
         }
+        self.shell_surface = ShellSurface::Workspace;
         self.workspace = Workspace::Maker;
         self.drawer_open = false;
         self.start_level(self.current_level_id(), false);
@@ -5614,6 +5636,7 @@ impl NestApp {
             .asset(&id)
             .map(|asset| asset.name.clone())
             .unwrap_or_else(|| "That picture".into());
+        self.shell_surface = ShellSurface::Workspace;
         self.workspace = Workspace::Maker;
         self.tab = Tab::Courses;
         self.terrain_brush = None;
@@ -6597,6 +6620,10 @@ impl NestApp {
             .collapsible(false)
             .open(&mut open)
             .show(ctx, |ui| {
+                if crate::design::soft_button(ui, "Choose Workspace").clicked() {
+                    self.choose_workspace();
+                    self.app_menu = false;
+                }
                 if crate::design::soft_button(ui, "New project").clicked() {
                     self.new_project();
                     self.app_menu = false;
@@ -6609,6 +6636,7 @@ impl NestApp {
                     self.save_project_quick();
                 }
                 if crate::design::soft_button(ui, "Guide").clicked() {
+                    self.shell_surface = ShellSurface::Workspace;
                     self.workspace = Workspace::Unmaker;
                     self.unmaker = UnmakerView::Guide;
                     self.app_menu = false;

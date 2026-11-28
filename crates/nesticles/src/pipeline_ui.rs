@@ -486,6 +486,7 @@ impl NestApp {
             }
         }
         self.dirty = true;
+        self.shell_surface = crate::startup::ShellSurface::Workspace;
         self.workspace = crate::studio::Workspace::Maker;
         self.status = format!(
             "Exported {done} library item(s). Ignored candidates stayed in the session and were not deleted."

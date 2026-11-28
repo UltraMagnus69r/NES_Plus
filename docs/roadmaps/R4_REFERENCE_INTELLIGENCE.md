@@ -12,11 +12,12 @@ Roadmap milestone R4 from [UNMAKER_FIRST_ROADMAP.md](UNMAKER_FIRST_ROADMAP.md).
 | Automated tests | Passing (core + desktop) |
 | GUI framebuffer evidence | R4 under `docs/handoffs/evidence/r4-reference/`; R4.1 under `docs/handoffs/evidence/r41-zoom-restore/`; R4.2 under `docs/handoffs/evidence/r42-perf-rom/` |
 | Live paid AI call | Not required for automated tests; offline/mock path covered |
-| Owner acceptance | **Failed on first pass** — reference zoom + Save→Open restore; then import slowdown + missing ROM session. **R4.1 + R4.2 corrections implemented;** owner re-acceptance pending |
+| Owner acceptance | **OWNER ACCEPTED** (2026-11-28 America/Chicago) including R4.1 / R4.2 after nine acceptance checks. Live OpenAI, physical 4K, and exhaustive formats remain unverified. |
 
-**R4:** IMPLEMENTED, OWNER ACCEPTANCE FAILED — REFERENCE ZOOM AND SAVE/RESTORE  
-**R4.1:** CORRECTION IMPLEMENTED (not yet owner-accepted)  
-**R4.2:** CORRECTION IMPLEMENTED — import performance + Locate ROM → Verify → Restore (not yet owner-accepted)  
+**R4:** OWNER ACCEPTED (2026-11-28 America/Chicago) — includes R4.1 / R4.2  
+**R4.1:** CORRECTION ACCEPTED with R4  
+**R4.2:** CORRECTION ACCEPTED with R4  
+**R4.3:** Separate shell milestone — see `R4_3_WORKSPACE_STARTUP.md`  
 **R5:** NOT AUTHORIZED
 
 R3.1.1 was **owner-approved for progression** into R4. That approval does not invent mouse-driven or physical 4K GUI evidence that was never recorded for R3.1.1.
