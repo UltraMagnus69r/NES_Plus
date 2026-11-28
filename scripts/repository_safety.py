@@ -52,6 +52,10 @@ KNOWN_LARGE = {
     "crates/nesticles/assets/icon.png",
     "crates/nesticles/assets/LiberationSerif-Bold.ttf",
     "crates/nesticles/assets/LiberationSerif-Regular.ttf",
+    # Removed from the tree (no redistribution record) but still reachable in
+    # git history from the R6.1 baseline commit. Keep allowlisted so --history
+    # does not fail closed on a blob that was already reviewed and deleted.
+    "crates/nesticles/assets/ui/backgrounds/maker-tools.png",
     "crates/nesticles-player/pkg/nesticles_player_bg.wasm",
     "packaging/alpha1/Nesticles-Alpha1-linux-x86_64.tar.gz",
 }
