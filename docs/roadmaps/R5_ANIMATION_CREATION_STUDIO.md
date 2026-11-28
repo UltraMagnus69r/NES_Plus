@@ -11,6 +11,8 @@ Roadmap milestone R5 from [UNMAKER_FIRST_ROADMAP.md](UNMAKER_FIRST_ROADMAP.md).
 | Implementation | Implemented on `cursor/r5-animation-creation-studio` |
 | Automated tests | Passing (core + desktop) |
 | GUI framebuffer evidence | `docs/handoffs/evidence/r5-animation/` |
+| Repository safety `--self-test` / `--worktree` | PASS |
+| Repository safety `--history` | **FAIL** (expected under D-010: historical `maker-tools.png` finding stays visible; do not allowlist) |
 | Owner acceptance | **PENDING** |
 | R6 | NOT STARTED |
 
