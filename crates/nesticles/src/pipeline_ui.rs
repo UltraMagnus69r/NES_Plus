@@ -74,6 +74,34 @@ pub struct ExtractUi {
     pub recon_compare_tex_id: Option<String>,
     /// When set, a successful direct-image fetch associates to this asset id.
     pub pending_ref_asset_id: Option<String>,
+    /// Decoded RGBA cache for the active reference (decode once per content change).
+    pub ref_rgba_cache_key: Option<String>,
+    pub ref_rgba_cache: Option<(u32, u32, Vec<u8>)>,
+    /// Cached reconstruction RGBA for compare (avoid rebuild every frame).
+    pub recon_rgba_cache_key: Option<String>,
+    pub recon_rgba_cache: Option<(u32, u32, Vec<u8>)>,
+    /// Cached deterministic compare notes keyed by ref+recon identities.
+    pub compare_cache_key: Option<String>,
+    pub compare_cache_notes: Vec<nesticles_core::ref_intel::CompareObservation>,
+    /// Last measured import/decode cost in milliseconds (for status/handoff).
+    pub last_import_ms: f64,
+    pub last_decode_ms: f64,
+    /// True while a large local reference import is in flight on a worker thread.
+    pub import_busy: bool,
+    pub(crate) import_rx: Option<mpsc::Receiver<ImportEvent>>,
+}
+
+pub(crate) enum ImportEvent {
+    Done {
+        asset_id: String,
+        path: String,
+        item: nesticles_core::ref_intel::AssetReference,
+        decode_ms: f64,
+        import_ms: f64,
+    },
+    Failed {
+        detail: String,
+    },
 }
 
 impl Default for ExtractUi {
@@ -133,6 +161,16 @@ impl Default for ExtractUi {
             recon_compare_tex: None,
             recon_compare_tex_id: None,
             pending_ref_asset_id: None,
+            ref_rgba_cache_key: None,
+            ref_rgba_cache: None,
+            recon_rgba_cache_key: None,
+            recon_rgba_cache: None,
+            compare_cache_key: None,
+            compare_cache_notes: Vec::new(),
+            last_import_ms: 0.0,
+            last_decode_ms: 0.0,
+            import_busy: false,
+            import_rx: None,
         }
     }
 }

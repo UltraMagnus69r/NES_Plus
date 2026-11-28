@@ -63,8 +63,8 @@ pub use player::{
 };
 pub use project::PlacementWarp;
 pub use project::{
-    Asset, AssetKind, BlockTag, HazardTag, ItemTag, Layer, Level, PowerUpStyle, Project, Style,
-    WarpTarget,
+    project_content_stamp, Asset, AssetKind, BlockTag, CartridgeSource, HazardTag, ItemTag, Layer,
+    Level, PowerUpStyle, Project, Style, WarpTarget,
 };
 pub use tools::execute_tool_json;
 pub use transition::{

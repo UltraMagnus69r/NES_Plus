@@ -245,6 +245,18 @@ pub struct NestApp {
     anim_textures: HashMap<String, TextureHandle>,
     extract: pipeline_ui::ExtractUi,
     studio: unmaker::StudioUi,
+    /// Home → Open a Saved Creation waiting on Locate ROM / Continue without / Cancel.
+    pending_open: Option<PendingProjectOpen>,
+    /// Creation is open but cartridge bytes are not loaded (Continue without ROM).
+    rom_offline: bool,
+}
+
+/// Parsed project held aside until the owner locates/verifies a ROM or continues offline.
+struct PendingProjectOpen {
+    label: String,
+    path: Option<std::path::PathBuf>,
+    project: Project,
+    mismatch: Option<String>,
 }
 
 #[derive(Clone)]
@@ -434,6 +446,8 @@ impl NestApp {
             anim_textures: HashMap::new(),
             extract: pipeline_ui::ExtractUi::default(),
             studio: unmaker::StudioUi::default(),
+            pending_open: None,
+            rom_offline: false,
         }
     }
 
@@ -672,7 +686,12 @@ impl eframe::App for NestApp {
         self.poll(ctx);
         self.pump_extract();
         self.pump_reference();
-        if self.extract.job.is_some() || self.reference_busy() {
+        self.pump_reference_import();
+        if self.extract.job.is_some()
+            || self.reference_busy()
+            || self.extract.import_busy
+            || self.pending_open.is_some()
+        {
             ctx.request_repaint();
         }
         self.take_drops(ctx);
@@ -722,6 +741,7 @@ impl eframe::App for NestApp {
         self.image_window(ctx);
         self.app_menu_window(ctx);
         self.exit_window(ctx);
+        self.locate_rom_window(ctx);
         self.capture_shot_if_requested(ctx);
         if self.assist_open {
             egui::Window::new("Workshop assistant")
@@ -4374,16 +4394,9 @@ impl NestApp {
         self.dirty = self.project_stamp() != saved;
     }
 
-    fn project_stamp(&self) -> u64 {
-        let mut hash = 0xcbf29ce484222325u64;
-        let Ok(bytes) = serde_json::to_vec(&self.project) else {
-            return 0;
-        };
-        for byte in bytes {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x100000001b3);
-        }
-        hash
+    fn project_stamp(&mut self) -> u64 {
+        // Cheap stamp: never re-serialize multi-MB embedded reference base64.
+        nesticles_core::project_content_stamp(&mut self.project)
     }
 
     fn new_project(&mut self) {
@@ -4492,43 +4505,274 @@ impl NestApp {
     fn open_project_text(&mut self, label: &str, text: &str, path: Option<std::path::PathBuf>) {
         match load_project_json(text) {
             Ok(project) => {
-                self.project = project;
-                self.textures.clear();
-                self.anim_textures.clear();
-                self.sprite_id = None;
-                self.frame_id = None;
-                self.part_id = None;
-                self.set_id = None;
-                self.clip_id = None;
-                self.anim_history = nesticles_core::AnimHistory::default();
-                self.tex_epoch = self.tex_epoch.wrapping_add(1);
-                self.level_sel = 0;
-                self.terrain_undo.clear();
-                self.terrain_redo.clear();
-                self.terrain_stroke = None;
-                self.terrain_brush = None;
-                self.play = None;
-                self.project_path = path;
-                self.saved_stamp = Some(self.project_stamp());
-                self.dirty = false;
-                self.active_style = self
-                    .project
-                    .styles
-                    .first()
-                    .map(|style| style.id.clone())
-                    .unwrap_or_default();
-                self.tab = Tab::Courses;
-                // Home → Open a Saved Creation opens a Nesticles project JSON
-                // (same format Save writes). Restore UnMaker selection / reference
-                // UI here — do not leave the owner on an empty Maker course view.
-                self.status = format!("Opened {label}");
-                self.restore_saved_creation();
+                // Keep the current working session until Locate ROM / Continue /
+                // Cancel resolves. Parse success alone must not discard work.
+                let needs_rom = project.needs_cartridge_session();
+                if needs_rom {
+                    let auto_rom = std::env::var("NESTICLES_ROM").ok();
+                    let auto_offline = std::env::var("NESTICLES_CONTINUE_WITHOUT_ROM")
+                        .ok()
+                        .as_deref()
+                        == Some("1");
+                    let shot = std::env::var("NESTICLES_SHOT").is_ok();
+                    let show_locate = std::env::var("NESTICLES_SHOW_LOCATE_ROM")
+                        .ok()
+                        .as_deref()
+                        == Some("1");
+                    self.pending_open = Some(PendingProjectOpen {
+                        label: label.into(),
+                        path,
+                        project,
+                        mismatch: None,
+                    });
+                    if let Some(rom_path) = auto_rom {
+                        self.verify_pending_rom_path(&rom_path);
+                        return;
+                    }
+                    // Shot harness defaults to offline so existing framebuffer
+                    // tours keep working. NESTICLES_SHOW_LOCATE_ROM=1 keeps the dialog.
+                    if (auto_offline || shot) && !show_locate {
+                        self.commit_pending_open(false);
+                        return;
+                    }
+                    self.status = format!(
+                        "Loaded {label}. Locate the original cartridge to restore investigation, or continue without ROM."
+                    );
+                    return;
+                }
+                self.commit_loaded_project(label, project, path, false);
             }
             Err(err) => {
                 self.status = format!(
                     "That file is not a Nesticles project ({err}). The open project was kept."
                 );
             }
+        }
+    }
+
+    fn commit_pending_open(&mut self, restore_rom_session: bool) {
+        let Some(pending) = self.pending_open.take() else {
+            return;
+        };
+        self.commit_loaded_project(
+            &pending.label,
+            pending.project,
+            pending.path,
+            restore_rom_session,
+        );
+    }
+
+    fn cancel_pending_open(&mut self) {
+        if let Some(pending) = self.pending_open.take() {
+            self.status = format!(
+                "Cancelled opening {}. The previous working session was kept.",
+                pending.label
+            );
+            self.studio.state.notice = self.status.clone();
+        }
+    }
+
+    fn commit_loaded_project(
+        &mut self,
+        label: &str,
+        project: Project,
+        path: Option<std::path::PathBuf>,
+        restore_rom_session: bool,
+    ) {
+        self.project = project;
+        self.textures.clear();
+        self.anim_textures.clear();
+        self.sprite_id = None;
+        self.frame_id = None;
+        self.part_id = None;
+        self.set_id = None;
+        self.clip_id = None;
+        self.anim_history = nesticles_core::AnimHistory::default();
+        self.tex_epoch = self.tex_epoch.wrapping_add(1);
+        self.level_sel = 0;
+        self.terrain_undo.clear();
+        self.terrain_redo.clear();
+        self.terrain_stroke = None;
+        self.terrain_brush = None;
+        self.play = None;
+        self.project_path = path;
+        self.saved_stamp = Some(self.project_stamp());
+        self.dirty = false;
+        self.active_style = self
+            .project
+            .styles
+            .first()
+            .map(|style| style.id.clone())
+            .unwrap_or_default();
+        self.tab = Tab::Courses;
+        self.extract.ref_rgba_cache_key = None;
+        self.extract.ref_rgba_cache = None;
+        self.extract.recon_rgba_cache_key = None;
+        self.extract.recon_rgba_cache = None;
+        self.extract.compare_cache_key = None;
+        self.extract.compare_cache_notes.clear();
+        self.extract.ref_assoc_tex = None;
+        self.extract.ref_assoc_tex_id = None;
+        if restore_rom_session && self.rom.is_some() {
+            self.rom_offline = false;
+            // Rebuild investigation session without overwriting saved sprites.
+            self.begin_extract_job();
+            for _ in 0..8 {
+                if self.extract.job.is_none() {
+                    break;
+                }
+                self.pump_extract();
+            }
+            self.status = format!(
+                "Opened {label}. Original cartridge verified and investigation session restored."
+            );
+            self.studio.state.notice =
+                "Cartridge restored. Saved reconstructions and decisions were kept.".into();
+        } else if self.project.needs_cartridge_session() && self.rom.is_none() {
+            self.rom_offline = true;
+            self.status = format!(
+                "Opened {label}. ROM not loaded — reconstructed sprites and references are available offline."
+            );
+            self.studio.state.notice =
+                "ROM not loaded. Cartridge-dependent investigation stays disabled until you load the original cartridge.".into();
+        } else {
+            self.rom_offline = false;
+            self.status = format!("Opened {label}");
+        }
+        self.restore_saved_creation();
+    }
+
+    fn verify_pending_rom_path(&mut self, path: &str) {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                if let Some(pending) = self.pending_open.as_mut() {
+                    pending.mismatch = Some(format!("Could not read {path}: {err}"));
+                }
+                self.status = format!("Could not read {path}: {err}");
+                return;
+            }
+        };
+        let name = std::path::Path::new(path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("cartridge")
+            .to_string();
+        self.verify_pending_rom_bytes(&name, bytes, path);
+    }
+
+    fn verify_pending_rom_bytes(&mut self, name: &str, bytes: Vec<u8>, path: &str) {
+        let Some(pending) = self.pending_open.as_ref() else {
+            return;
+        };
+        match nesticles_core::pipeline::verify_cartridge_for_project(
+            &pending.project,
+            &bytes,
+            name,
+            path,
+        ) {
+            Ok(nesticles_core::pipeline::CartridgeVerifyResult::Matched(identity)) => {
+                let mut pending = self.pending_open.take().expect("pending");
+                pending.project.cartridge_source = Some(identity);
+                // Bind ROM into memory without adopting a second style / wiping assets.
+                if self.store_rom(name, bytes).is_none() {
+                    self.pending_open = Some(pending);
+                    self.status = self.status.clone();
+                    return;
+                }
+                self.rom_path = path.to_string();
+                self.pending_open = Some(pending);
+                self.commit_pending_open(true);
+            }
+            Ok(nesticles_core::pipeline::CartridgeVerifyResult::Mismatch {
+                detail, ..
+            }) => {
+                if let Some(pending) = self.pending_open.as_mut() {
+                    pending.mismatch = Some(detail.clone());
+                }
+                self.status = detail;
+                self.studio.state.notice =
+                    "ROM mismatch. Choose another cartridge or continue without ROM.".into();
+            }
+            Err(err) => {
+                if let Some(pending) = self.pending_open.as_mut() {
+                    pending.mismatch = Some(err.clone());
+                }
+                self.status = err;
+            }
+        }
+    }
+
+    fn browse_pending_rom(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter(
+                "Cartridge",
+                &["nes", "gb", "gbc", "gba", "sfc", "smc", "bin", "rom"],
+            )
+            .pick_file()
+        else {
+            return;
+        };
+        let path_str = path.to_string_lossy().to_string();
+        self.verify_pending_rom_path(&path_str);
+    }
+
+    fn load_original_cartridge_later(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter(
+                "Cartridge",
+                &["nes", "gb", "gbc", "gba", "sfc", "smc", "bin", "rom"],
+            )
+            .pick_file()
+        else {
+            return;
+        };
+        let path_str = path.to_string_lossy().to_string();
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                self.status = format!("Could not read {}: {err}", path.display());
+                return;
+            }
+        };
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("cartridge")
+            .to_string();
+        match nesticles_core::pipeline::verify_cartridge_for_project(
+            &self.project,
+            &bytes,
+            &name,
+            &path_str,
+        ) {
+            Ok(nesticles_core::pipeline::CartridgeVerifyResult::Matched(identity)) => {
+                if self.store_rom(name, bytes).is_none() {
+                    return;
+                }
+                self.rom_path = path_str;
+                self.project.cartridge_source = Some(identity);
+                self.dirty = true;
+                self.rom_offline = false;
+                self.begin_extract_job();
+                for _ in 0..8 {
+                    if self.extract.job.is_none() {
+                        break;
+                    }
+                    self.pump_extract();
+                }
+                self.status =
+                    "Original cartridge verified. Investigation session restored; saved work kept."
+                        .into();
+                self.studio.state.notice = self.status.clone();
+            }
+            Ok(nesticles_core::pipeline::CartridgeVerifyResult::Mismatch { detail, .. }) => {
+                self.status = detail;
+                self.studio.state.notice =
+                    "That cartridge does not match this creation. Saved assets were not overwritten."
+                        .into();
+            }
+            Err(err) => self.status = err,
         }
     }
 
@@ -6435,6 +6679,88 @@ impl NestApp {
                         let _ = studio::exit_step(true, Some(ExitChoice::Cancel), false);
                         self.close_when_clean = false;
                         self.exit_dialog = false;
+                    }
+                });
+            });
+    }
+
+    fn locate_rom_window(&mut self, ctx: &egui::Context) {
+        if self.pending_open.is_none() {
+            return;
+        }
+        let label = self
+            .pending_open
+            .as_ref()
+            .map(|pending| pending.label.clone())
+            .unwrap_or_default();
+        let previous = self
+            .pending_open
+            .as_ref()
+            .and_then(|pending| pending.project.cartridge_source.as_ref())
+            .map(|src| src.last_path.clone())
+            .filter(|path| !path.is_empty())
+            .or_else(|| {
+                let path = self.rom_path.trim();
+                if path.is_empty() {
+                    None
+                } else {
+                    Some(path.to_string())
+                }
+            });
+        let expected = self
+            .pending_open
+            .as_ref()
+            .map(|pending| pending.project.recorded_payload_sha256())
+            .unwrap_or_default();
+        let mismatch = self
+            .pending_open
+            .as_ref()
+            .and_then(|pending| pending.mismatch.clone());
+        egui::Window::new("Locate Original Cartridge")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "The saved creation “{label}” loaded, but the original ROM is needed to resume cartridge investigation."
+                    ))
+                    .size(15.0),
+                );
+                ui.label(
+                    "Reconstructed sprites, references, and decisions stay intact. Nesticles never downloads a ROM.",
+                );
+                if expected.is_empty() {
+                    ui.label(
+                        "This file has no trusted ROM fingerprint yet. Choosing a cartridge will bind its digests on first verification.",
+                    );
+                } else {
+                    ui.label(format!(
+                        "Expected payload/file digest starts with {}… (filename is not identity).",
+                        expected.chars().take(12).collect::<String>()
+                    ));
+                }
+                if let Some(prev) = &previous {
+                    ui.label(format!("Previously used path: {prev}"));
+                }
+                if let Some(err) = &mismatch {
+                    ui.label(RichText::new(err).color(Color32::from_rgb(160, 40, 40)));
+                }
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    if crate::design::soft_button(ui, "Browse for ROM").clicked() {
+                        self.browse_pending_rom();
+                    }
+                    if let Some(prev) = previous.clone() {
+                        if crate::design::soft_button(ui, "Use previous path").clicked() {
+                            self.verify_pending_rom_path(&prev);
+                        }
+                    }
+                    if crate::design::soft_button(ui, "Continue without ROM").clicked() {
+                        self.commit_pending_open(false);
+                    }
+                    if crate::design::soft_button(ui, "Cancel opening").clicked() {
+                        self.cancel_pending_open();
                     }
                 });
             });

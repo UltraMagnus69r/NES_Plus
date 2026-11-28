@@ -139,3 +139,13 @@
 - Rationale: Matches owner R4.1 defects without inventing a second project schema or mutating owner saved files during investigation.
 - Consequences: Older projects without `asset_references` still open. Projects saved with only candidate ids are recovered on open when a tagged Goomba sprite exists. Owner re-acceptance of R4/R4.1 is still required. R5 stays unauthorized.
 - Status: Implemented on `cursor/r4-reference-intelligence`. Owner acceptance pending.
+
+## D-015 — Cheap reference stamps and cartridge identity without ROM bytes
+
+- Date: 2026-11-28
+- Problem: Embedding a large reference (owner-tested ≈1536×1024) made Nesticles unresponsive because dirty polling re-serialized full base64 every ~400 ms and the compare UI re-decoded every frame. Separately, Open a Saved Creation restored sprites but not the cartridge investigation session.
+- Alternatives: Always downscale imports to tiny thumbnails. Store ROM bytes in the project. Keep full JSON stamps. Auto-download ROMs.
+- Decision: Decode reference pixels once per content digest and cache GPU textures. Project dirty stamps temporarily replace heavy base64 with `content_sha256`/lengths via O(1) `String::take` before serialize. Persist `cartridge_source` digests (never ROM bytes). Open JSON → Locate ROM → Verify by SHA-256 → Restore session, with an explicit Continue without ROM / Cancel path and a visible ROM-not-loaded state.
+- Rationale: Matches owner R4.2 defects while preserving portable embedded references and IP rules (no commercial ROM in git or project files).
+- Consequences: Old projects without `cartridge_source` still open; legacy `payload:` tags participate in verification. First-time bind is explicit when no fingerprint exists. Filename equality is never treated as identity. R5 stays unauthorized.
+- Status: Implemented on `cursor/r4-reference-intelligence`. Owner acceptance pending.

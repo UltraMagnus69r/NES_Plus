@@ -100,6 +100,17 @@ impl NestApp {
         }
 
         self.reference_import_row(ui, &asset_id);
+        if self.rom_offline {
+            design::status_chip(ui, "ROM not loaded");
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Cartridge investigation is offline.");
+                if design::soft_button(ui, "Load Original Cartridge").clicked() {
+                    self.load_original_cartridge_later();
+                }
+            });
+        } else if self.extract.import_busy {
+            design::status_chip(ui, "Importing reference…");
+        }
 
         // Independent zooms: each pane owns its magnification. Raising zoom must
         // change that pane's rendered size (scroll when larger than the panel).
@@ -241,13 +252,13 @@ impl NestApp {
         if let Some(id) = activate {
             mark_active(&mut self.project.asset_references, asset_id, &id);
             self.dirty = true;
-            self.extract.ref_assoc_tex = None;
+            self.clear_reference_image_caches();
             self.studio.state.notice = "Active reference updated.".into();
         }
         if let Some(id) = remove {
             remove_association(&mut self.project.asset_references, &id);
             self.dirty = true;
-            self.extract.ref_assoc_tex = None;
+            self.clear_reference_image_caches();
             self.studio.state.notice =
                 "Association removed. Other project assets were not deleted.".into();
         }
@@ -288,9 +299,20 @@ impl NestApp {
             );
             return;
         };
-        match load_reference_rgba(&item) {
-            Ok((w, h, rgba)) => {
-                self.ensure_assoc_tex(ctx, &item.id, w, h, &rgba);
+        if self.extract.import_busy {
+            ui.label("Importing reference image… UI stays responsive.");
+        }
+        match self.cached_reference_rgba(&item) {
+            Ok((w, h)) => {
+                // Texture upload is also cached (content key). Miss path copies once.
+                let cache_key = ref_intel::reference_cache_key(&item);
+                let need_upload = self.extract.ref_assoc_tex_id.as_deref() != Some(cache_key.as_str())
+                    || self.extract.ref_assoc_tex.is_none();
+                if need_upload {
+                    if let Some((_, _, rgba)) = self.extract.ref_rgba_cache.clone() {
+                        self.ensure_assoc_tex(ctx, &cache_key, w, h, &rgba);
+                    }
+                }
                 let zoom = self.extract.ref_pane_zoom;
                 let (dw, dh) = ref_intel::compare_display_size(w, h, zoom);
                 let pane_w = ui.available_width().min(360.0).max(64.0);
@@ -322,6 +344,25 @@ impl NestApp {
         }
     }
 
+    /// Decode embedded reference bytes once per content identity; reuse afterward.
+    fn cached_reference_rgba(
+        &mut self,
+        item: &nesticles_core::ref_intel::AssetReference,
+    ) -> Result<(u32, u32), String> {
+        let key = ref_intel::reference_cache_key(item);
+        if self.extract.ref_rgba_cache_key.as_deref() == Some(key.as_str()) {
+            if let Some((w, h, _)) = &self.extract.ref_rgba_cache {
+                return Ok((*w, *h));
+            }
+        }
+        let start = std::time::Instant::now();
+        let (w, h, rgba) = load_reference_rgba(item)?;
+        self.extract.last_decode_ms = start.elapsed().as_secs_f64() * 1000.0;
+        self.extract.ref_rgba_cache_key = Some(key);
+        self.extract.ref_rgba_cache = Some((w, h, rgba));
+        Ok((w, h))
+    }
+
     fn paint_reconstruction_panel(
         &mut self,
         ui: &mut egui::Ui,
@@ -329,19 +370,21 @@ impl NestApp {
         asset_id: &str,
     ) {
         // Prefer direct RGBA paint so the compare pane works inside narrow columns.
-        if let Some((w, h, rgba)) = self.reconstruction_rgba(asset_id) {
+        if let Some((w, h)) = self.cached_reconstruction_size(asset_id) {
             let key = format!("{asset_id}-{w}x{h}");
             if self.extract.recon_compare_tex_id.as_deref() != Some(key.as_str())
                 || self.extract.recon_compare_tex.is_none()
             {
-                let image =
-                    egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
-                self.extract.recon_compare_tex = Some(ctx.load_texture(
-                    format!("r4-recon-{key}"),
-                    image,
-                    TextureOptions::NEAREST,
-                ));
-                self.extract.recon_compare_tex_id = Some(key);
+                if let Some((_, _, rgba)) = &self.extract.recon_rgba_cache {
+                    let image =
+                        egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba);
+                    self.extract.recon_compare_tex = Some(ctx.load_texture(
+                        format!("r4-recon-{key}"),
+                        image,
+                        TextureOptions::NEAREST,
+                    ));
+                    self.extract.recon_compare_tex_id = Some(key);
+                }
             }
             let zoom = self.extract.recon_pane_zoom;
             let (dw, dh) = ref_intel::compare_display_size(w, h, zoom);
@@ -437,11 +480,11 @@ impl NestApp {
             ui.label("Associate a reference to see deterministic comparison notes.");
             return;
         };
-        let Ok((rw, rh, rrgba)) = load_reference_rgba(&item) else {
+        if self.cached_reference_rgba(&item).is_err() {
             ui.label("Reference image unavailable for comparison.");
             return;
-        };
-        let Some((cw, ch, crgba)) = self.reconstruction_rgba(asset_id) else {
+        }
+        if self.cached_reconstruction_size(asset_id).is_none() {
             ui.label(
                 "Reconstruction pixels are unavailable. Comparison waits until artwork exists.",
             );
@@ -449,9 +492,27 @@ impl NestApp {
                 ui.label(format!("Owner notes: {}", item.notes));
             }
             return;
-        };
-        let notes = ref_intel::compare_rgba(rw, rh, &rrgba, cw, ch, &crgba);
-        for note in notes {
+        }
+        let compare_key = format!(
+            "{}|{}|{}",
+            ref_intel::reference_cache_key(&item),
+            self.extract.recon_rgba_cache_key.as_deref().unwrap_or(""),
+            asset_id
+        );
+        if self.extract.compare_cache_key.as_deref() != Some(compare_key.as_str()) {
+            let (rw, rh, rrgba) = match &self.extract.ref_rgba_cache {
+                Some((w, h, rgba)) => (*w, *h, rgba.clone()),
+                None => return,
+            };
+            let (cw, ch, crgba) = match &self.extract.recon_rgba_cache {
+                Some((w, h, rgba)) => (*w, *h, rgba.clone()),
+                None => return,
+            };
+            self.extract.compare_cache_notes =
+                ref_intel::compare_rgba(rw, rh, &rrgba, cw, ch, &crgba);
+            self.extract.compare_cache_key = Some(compare_key);
+        }
+        for note in &self.extract.compare_cache_notes {
             let tag = match note.kind {
                 ObservationKind::Observed => "Observed",
                 ObservationKind::Derived => "Derived",
@@ -459,6 +520,28 @@ impl NestApp {
             };
             ui.label(format!("[{tag}] {}: {}", note.title, note.detail));
         }
+    }
+
+    fn cached_reconstruction_size(&mut self, asset_id: &str) -> Option<(u32, u32)> {
+        let pose = if self.studio.state.preview_pose.is_empty() {
+            "walk".to_string()
+        } else {
+            self.studio.state.preview_pose.clone()
+        };
+        let key = format!(
+            "{asset_id}|{pose}|{}|{}",
+            self.studio.state.preview_elapsed,
+            self.rom.is_some()
+        );
+        if self.extract.recon_rgba_cache_key.as_deref() == Some(key.as_str()) {
+            if let Some((w, h, _)) = &self.extract.recon_rgba_cache {
+                return Some((*w, *h));
+            }
+        }
+        let (w, h, rgba) = self.reconstruction_rgba(asset_id)?;
+        self.extract.recon_rgba_cache_key = Some(key);
+        self.extract.recon_rgba_cache = Some((w, h, rgba));
+        Some((w, h))
     }
 
     fn reconstruction_rgba(&mut self, asset_id: &str) -> Option<(u32, u32, Vec<u8>)> {
@@ -716,6 +799,10 @@ impl NestApp {
     }
 
     fn import_local_asset_reference(&mut self, asset_id: &str) {
+        if self.extract.import_busy {
+            self.studio.state.notice = "A reference import is already running.".into();
+            return;
+        }
         let Some(path) = rfd::FileDialog::new()
             .add_filter("Images", &["png", "jpg", "jpeg", "gif", "webp"])
             .pick_file()
@@ -724,45 +811,110 @@ impl NestApp {
         };
         let path_str = path.to_string_lossy().to_string();
         let bind_id = self.association_asset_id(asset_id);
-        match std::fs::read(&path) {
-            Ok(bytes) => match ref_intel::reference_from_local(
-                &bind_id,
-                path.file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("Local reference"),
-                &path_str,
-                &bytes,
-                true,
-            ) {
-                Ok(mut item) => {
-                    item.notes = self.extract.ref_workspace_notes.clone();
-                    for existing in self
-                        .project
-                        .asset_references
-                        .iter_mut()
-                        .filter(|r| r.asset_id == bind_id)
-                    {
-                        existing.active = false;
-                    }
-                    item.active = true;
-                    self.project.asset_references.push(item);
-                    self.extract.ref_assoc_tex = None;
-                    self.extract.ref_assoc_tex_id = None;
-                    self.dirty = true;
-                    if bind_id != asset_id {
-                        self.studio.state.selected = Some(bind_id.clone());
-                        self.studio.state.notice = format!(
-                            "Local reference associated to saved sprite {bind_id} (not the temporary Discover id) and embedded in the project file."
-                        );
-                    } else {
-                        self.studio.state.notice =
-                            "Local reference associated and embedded in the project file.".into();
-                    }
+        let title = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Local reference")
+            .to_string();
+        let notes = self.extract.ref_workspace_notes.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.extract.import_rx = Some(rx);
+        self.extract.import_busy = true;
+        self.studio.state.notice = format!("Importing reference from {path_str}…");
+        std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let bytes = match std::fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    let _ = tx.send(super::pipeline_ui::ImportEvent::Failed {
+                        detail: format!("Could not read {}: {err}", path.display()),
+                    });
+                    return;
                 }
-                Err(err) => self.studio.state.notice = err,
-            },
-            Err(err) => {
-                self.studio.state.notice = format!("Could not read {}: {err}", path.display());
+            };
+            let decode_started = std::time::Instant::now();
+            match ref_intel::reference_from_local(&bind_id, &title, &path_str, &bytes, true) {
+                Ok(mut item) => {
+                    let decode_ms = decode_started.elapsed().as_secs_f64() * 1000.0;
+                    item.notes = notes;
+                    item.active = true;
+                    let import_ms = started.elapsed().as_secs_f64() * 1000.0;
+                    let _ = tx.send(super::pipeline_ui::ImportEvent::Done {
+                        asset_id: bind_id,
+                        path: path_str,
+                        item,
+                        decode_ms,
+                        import_ms,
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(super::pipeline_ui::ImportEvent::Failed { detail: err });
+                }
+            }
+        });
+    }
+
+    fn clear_reference_image_caches(&mut self) {
+        self.extract.ref_assoc_tex = None;
+        self.extract.ref_assoc_tex_id = None;
+        self.extract.ref_rgba_cache_key = None;
+        self.extract.ref_rgba_cache = None;
+        self.extract.compare_cache_key = None;
+        self.extract.compare_cache_notes.clear();
+    }
+
+    pub(crate) fn pump_reference_import(&mut self) {
+        let Some(rx) = self.extract.import_rx.as_ref() else {
+            return;
+        };
+        let Ok(event) = rx.try_recv() else {
+            return;
+        };
+        self.extract.import_rx = None;
+        self.extract.import_busy = false;
+        match event {
+            super::pipeline_ui::ImportEvent::Done {
+                asset_id,
+                path,
+                mut item,
+                decode_ms,
+                import_ms,
+            } => {
+                for existing in self
+                    .project
+                    .asset_references
+                    .iter_mut()
+                    .filter(|r| r.asset_id == asset_id)
+                {
+                    existing.active = false;
+                }
+                item.active = true;
+                let cache = load_reference_rgba(&item).ok().map(|(w, h, rgba)| {
+                    (ref_intel::reference_cache_key(&item), w, h, rgba)
+                });
+                self.project.asset_references.push(item);
+                self.extract.ref_assoc_tex = None;
+                self.extract.ref_assoc_tex_id = None;
+                self.extract.compare_cache_key = None;
+                self.extract.compare_cache_notes.clear();
+                if let Some((key, w, h, rgba)) = cache {
+                    self.extract.ref_rgba_cache_key = Some(key);
+                    self.extract.ref_rgba_cache = Some((w, h, rgba));
+                } else {
+                    self.extract.ref_rgba_cache_key = None;
+                    self.extract.ref_rgba_cache = None;
+                }
+                self.extract.last_decode_ms = decode_ms;
+                self.extract.last_import_ms = import_ms;
+                self.dirty = true;
+                self.studio.state.selected = Some(asset_id.clone());
+                self.studio.state.notice = format!(
+                    "Local reference associated and embedded ({path}). Import {import_ms:.1} ms; decode {decode_ms:.1} ms. Texture is cached — UI should stay responsive."
+                );
+                self.status = self.studio.state.notice.clone();
+            }
+            super::pipeline_ui::ImportEvent::Failed { detail } => {
+                self.studio.state.notice = detail;
             }
         }
     }
@@ -797,8 +949,13 @@ impl NestApp {
                     existing.active = false;
                 }
                 item.active = true;
+                self.clear_reference_image_caches();
+                if let Ok((w, h, rgba)) = load_reference_rgba(&item) {
+                    let key = ref_intel::reference_cache_key(&item);
+                    self.extract.ref_rgba_cache_key = Some(key);
+                    self.extract.ref_rgba_cache = Some((w, h, rgba));
+                }
                 self.project.asset_references.push(item);
-                self.extract.ref_assoc_tex = None;
                 self.dirty = true;
                 self.studio.state.selected = Some(asset_id);
                 self.studio.state.notice =

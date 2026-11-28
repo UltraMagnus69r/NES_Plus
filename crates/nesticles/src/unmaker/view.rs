@@ -681,11 +681,33 @@ impl NestApp {
             .home_card(
                 ui,
                 "Open a Saved Creation",
-                "Open a Nesticles project JSON you saved (Save or Approve & Save). Restores sprites and embedded references. Older alpha libraries are not imported.",
+                "Open a Nesticles project JSON you saved (Save or Approve & Save). Restores sprites and embedded references; may ask to locate the original ROM. Older alpha libraries are not imported.",
             )
             .clicked()
         {
             self.open_project_dialog();
+        }
+        if self.rom_offline {
+            ui.add_space(6.0);
+            egui::Frame::NONE
+                .fill(Color32::from_rgb(255, 244, 214))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(10.0)
+                .stroke(Stroke::new(1.0, studio::accent_yellow()))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new("ROM not loaded")
+                            .size(16.0)
+                            .strong()
+                            .color(Color32::from_rgb(120, 80, 20)),
+                    );
+                    ui.label(
+                        "This creation is open offline. Sprites and references are editable; cartridge investigation stays disabled until the original ROM is verified.",
+                    );
+                    if design::soft_button(ui, "Load Original Cartridge").clicked() {
+                        self.load_original_cartridge_later();
+                    }
+                });
         }
         if self
             .home_card(
@@ -3040,6 +3062,7 @@ impl NestApp {
                     .and_then(|name| name.to_str())
                     .unwrap_or("cartridge")
                     .to_string();
+                self.rom_path = path.to_string_lossy().to_string();
                 self.open_rom_for_unmaker(name, bytes);
             }
             Err(err) => {
@@ -3049,10 +3072,21 @@ impl NestApp {
     }
 
     pub(crate) fn open_rom_for_unmaker(&mut self, name: String, bytes: Vec<u8>) {
-        if self.store_rom(name, bytes).is_none() {
+        let path_hint = self.rom_path.clone();
+        if self.store_rom(name.clone(), bytes.clone()).is_none() {
             self.studio.state.notice = self.status.clone();
             return;
         }
+        match nesticles_core::pipeline::cartridge_source_from_bytes(&bytes, &name, &path_hint) {
+            Ok(identity) => {
+                self.project.cartridge_source = Some(identity);
+                self.dirty = true;
+            }
+            Err(_) => {
+                // Unsupported / incomplete still opens as a pager via store_rom.
+            }
+        }
+        self.rom_offline = false;
         self.studio.state.stage = Stage::Import;
         self.studio.state.investigated = false;
         self.studio.state.stage_log.clear();

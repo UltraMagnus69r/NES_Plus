@@ -1,6 +1,6 @@
 # Current project state
 
-Updated **2026-11-28** (America/Chicago) on the Fedora laptop (hostname `g`, user `g`) after **R4.1** reference zoom + saved-creation restore correction. Product work is on `cursor/r4-reference-intelligence`, stacked on `cursor/r31-responsive-ui-9ff8`.
+Updated **2026-11-28** (America/Chicago) on the Fedora laptop (hostname `g`, user `g`) after **R4.2** reference import performance + cartridge session restoration. Product work is on `cursor/r4-reference-intelligence`, stacked on `cursor/r31-responsive-ui-9ff8`.
 
 ## Branch and commit
 
@@ -22,25 +22,26 @@ Updated **2026-11-28** (America/Chicago) on the Fedora laptop (hostname `g`, use
 | R3 | **Owner-accepted 2026-11-24** — intelligent issue resolution / Slice 3 suggestions. |
 | R3.1 | Implemented; **visual acceptance failed** (clipping / overflow / weak reflow). |
 | R3.1.1 | **Correction implemented.** **Owner-approved for progression** into R4 (2026-11-28). Does not invent mouse/4K evidence. |
-| R4 | **Implemented.** **Owner acceptance failed** on reference zoom + Save→Open restore. |
-| R4.1 | **Correction implemented** — independent reference/recon zoom; durable association + Open a Saved Creation restore. Owner re-acceptance pending. |
+| R4 | **Implemented.** **Owner acceptance failed** on reference zoom + Save→Open restore; R4.1 corrected those. |
+| R4.1 | **Correction implemented** — independent zoom + durable Open a Saved Creation restore. |
+| R4.2 | **Correction implemented** — reference import performance + Open JSON → Locate ROM → Verify → Restore. Owner re-acceptance pending. |
 | R5+ | Not authorized. |
 
-## R4.1 correction (this session)
+## R4.2 correction (this session)
 
-Root causes:
+Root causes (measured):
 
-1. Compare panes called `ResponsiveLayout::preview_fit`, which re-clamped zoomed sizes into the panel (and capped upscale). Larger imported references looked stuck while tiny reconstructions still appeared to zoom. One shared slider also coupled the panes.
-2. References were often keyed to ephemeral Discover `candidate-*` ids. Save wrote them, but reopen had no session, left Maker/Create without selecting the sprite, and `reconstruction_rgba` required a live ROM session — so the association looked missing.
+1. After embedding a large reference, `project_stamp` re-serialized full base64 into JSON about every 400 ms (dirty poll). A ~156 KB 1536×1024 sheet made each stamp ~50 ms in a comparable Python probe; the UI felt frozen.
+2. `load_reference_rgba` base64-decoded and re-decoded the image every frame (and again for intelligence notes). A 1536×1024 decode measured ~83 ms once in Rust — fatal at frame rate.
 
 Fixes:
 
-- Independent `ref_pane_zoom` / `recon_pane_zoom`; display size = `native × zoom`; scroll when oversized
-- Rewire candidate→sprite on Approve & Save; orphan recovery on open; associate to durable sprite when published
-- `restore_saved_creation` after Open a Saved Creation / `NESTICLES_PROJECT`
-- Composite saved sprite frames when no extraction session
+- `content_sha256` on associations; decode-once RGBA + texture caches; background local import with busy state
+- `project_content_stamp` swaps heavy base64 for digests/lengths via `String::take` (O(1)) before serialize — ~0.07 ms/stamp for the same 1536 sheet
+- Full-fidelity decode (no forced 1024 thumbnail); GPU zoom for magnification
+- `Project.cartridge_source` + Locate Original Cartridge dialog; verify by payload/file SHA-256; offline **ROM not loaded** path; restore investigation without overwriting saved assets
 
-Evidence: `docs/handoffs/evidence/r41-zoom-restore/`. Owner `~/.local/share/nesticles/creations/goomba.json` was **not** mutated (SHA unchanged).
+Evidence: `docs/handoffs/evidence/r42-perf-rom/`. Owner `creations/goomba.json` was **not** mutated (SHA unchanged).
 
 Preserved: Design Language 2.0 / R6.1 chrome, R3 decisions, Maker behavior, no R5, no ROM commit.
 
@@ -53,10 +54,10 @@ Preserved: Design Language 2.0 / R6.1 chrome, R3 decisions, Maker behavior, no R
 
 ## Next priority
 
-Owner conducts **R4 / R4.1 acceptance** against the checklist in `docs/roadmaps/R4_REFERENCE_INTELLIGENCE.md` (especially mouse-driven Reference zoom + Save → quit → Open a Saved Creation). Do not start R5. Do not merge unfinished stacked PRs to `main`.
+Owner conducts **R4 / R4.1 / R4.2 acceptance**. Do not start R5. Do not merge unfinished stacked PRs to `main`.
 
 ## Acceptance
 
 - R3: owner-accepted (2026-11-24).
 - R3.1.1: owner-approved for progression (not a claim of mouse/4K re-verification).
-- R4: **owner acceptance failed**; R4.1 correction ready for re-acceptance.
+- R4: **owner acceptance failed**; R4.1 + R4.2 corrections ready for re-acceptance.

@@ -351,6 +351,7 @@ pub fn demo_project() -> Project {
         issue_decisions: Vec::new(),
         asset_references: Vec::new(),
         ai_assist_records: Vec::new(),
+        cartridge_source: None,
     }
 }
 

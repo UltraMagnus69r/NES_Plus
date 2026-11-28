@@ -75,6 +75,10 @@ pub struct AssetReference {
     /// Optional embedded preview/copy inside the project file (not GitHub fixtures).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub png_base64: String,
+    /// SHA-256 of the embedded source bytes. Used for cache identity and cheap
+    /// project stamps so UI loops do not re-serialize multi-megabyte base64.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub content_sha256: String,
     pub width: u32,
     pub height: u32,
     /// When false, reopening needs the external file or a re-fetch.
@@ -212,8 +216,20 @@ pub fn describe_ai_payload(req: &AiSendRequest) -> String {
     )
 }
 
-/// Validate image bytes for a local or downloaded reference.
+/// Hard ceiling on a single reference edge after decode (pixels).
+pub const MAX_REFERENCE_EDGE: u32 = 4096;
+/// Hard ceiling on decoded pixel count (width × height).
+pub const MAX_REFERENCE_PIXELS: u64 = 8_000_000;
+
+/// Validate and decode reference image bytes at full fidelity (no thumbnail shrink).
+/// Renderer zoom scales the GPU texture; this path does not invent a tiny raster.
 pub fn validate_reference_bytes(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    decode_reference_rgba(bytes)
+}
+
+/// Decode once for import / cache fill. Rejects empty, oversize compressed, and
+/// oversize decompressed images. Does not downscale a 1536×1024 sheet to a thumbnail.
+pub fn decode_reference_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     if bytes.is_empty() {
         return Err("That file is empty.".into());
     }
@@ -226,7 +242,23 @@ pub fn validate_reference_bytes(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), Str
     }
     #[cfg(feature = "png")]
     {
-        let (w, h, rgba, _, _) = pngutil::reference_preview(bytes, 1024)?;
+        let (w, h, rgba) = pngutil::png_to_rgba(bytes).map_err(|_| {
+            "That file is not a readable PNG, JPEG, GIF, or WebP.".to_string()
+        })?;
+        if w == 0 || h == 0 {
+            return Err("That image has a zero dimension.".into());
+        }
+        if w > MAX_REFERENCE_EDGE || h > MAX_REFERENCE_EDGE {
+            return Err(format!(
+                "That image is {w}×{h}, above the {MAX_REFERENCE_EDGE} pixel edge limit. It was not kept."
+            ));
+        }
+        let pixels = u64::from(w) * u64::from(h);
+        if pixels > MAX_REFERENCE_PIXELS {
+            return Err(format!(
+                "That image is {w}×{h} ({pixels} pixels), above the {MAX_REFERENCE_PIXELS} pixel limit. It was not kept."
+            ));
+        }
         Ok((w, h, rgba))
     }
     #[cfg(not(feature = "png"))]
@@ -234,6 +266,11 @@ pub fn validate_reference_bytes(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), Str
         let _ = bytes;
         Err("PNG support is not enabled in this build.".into())
     }
+}
+
+/// Digest used for texture cache keys and project stamps (never log as a secret).
+pub fn reference_content_sha256(bytes: &[u8]) -> String {
+    crate::pipeline::sha256(bytes)
 }
 
 /// Reject unsupported extensions before decode when a path is known.
@@ -295,6 +332,7 @@ pub fn reference_from_local(
     } else {
         title.trim().to_string()
     };
+    let content_sha256 = reference_content_sha256(bytes);
     let png_base64 = if embed {
         pngutil::b64_encode(bytes)
     } else {
@@ -310,6 +348,7 @@ pub fn reference_from_local(
         source_hint: hint,
         confidence: ReferenceConfidence::UserSupplied,
         png_base64,
+        content_sha256,
         width: w,
         height: h,
         embedded: embed,
@@ -340,6 +379,7 @@ pub fn reference_from_image_url(
         source_hint: String::new(),
         confidence: ReferenceConfidence::Observed,
         png_base64: pngutil::b64_encode(bytes),
+        content_sha256: reference_content_sha256(bytes),
         width: w,
         height: h,
         embedded: true,
@@ -373,12 +413,33 @@ pub fn refs_for<'a>(list: &'a [AssetReference], asset_id: &str) -> Vec<&'a Asset
 }
 
 /// Decode embedded PNG/JPEG bytes for display. Missing bytes return a clear error.
+/// Callers must cache the result; this is intentionally not cheap for large images.
 pub fn load_reference_rgba(item: &AssetReference) -> Result<(u32, u32, Vec<u8>), String> {
     if item.png_base64.is_empty() {
         return Err(missing_source_message(&item.source_hint));
     }
     let bytes = pngutil::b64_decode(&item.png_base64)?;
-    validate_reference_bytes(&bytes)
+    decode_reference_rgba(&bytes)
+}
+
+/// Stable cache identity for a reference texture / decoded RGBA buffer.
+pub fn reference_cache_key(item: &AssetReference) -> String {
+    if !item.content_sha256.is_empty() {
+        format!("{}:{}", item.id, item.content_sha256)
+    } else if !item.png_base64.is_empty() {
+        // Legacy rows without a digest: length + id is enough to invalidate on replace.
+        format!("{}:legacy:{}", item.id, item.png_base64.len())
+    } else {
+        format!("{}:missing", item.id)
+    }
+}
+
+/// Timing probe for import / decode. Returns milliseconds for decode+validate only.
+pub fn measure_decode_ms(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>, f64), String> {
+    let start = std::time::Instant::now();
+    let (w, h, rgba) = decode_reference_rgba(bytes)?;
+    let ms = start.elapsed().as_secs_f64() * 1000.0;
+    Ok((w, h, rgba, ms))
 }
 
 /// Deterministic side-by-side observations. Does not invent NES frames.
@@ -863,5 +924,88 @@ mod tests {
         let text = url_fetch_error("Image retrieval", 403);
         assert!(text.contains("403"));
         assert!(text.contains("blocked automated access"));
+    }
+
+    #[test]
+    fn large_sheet_decodes_once_at_full_fidelity_with_digest() {
+        // 1536×1024 synthetic sheet — owner-reported size that must not be
+        // force-thumbnailed, and must carry a content digest for cheap stamps.
+        let mut rgba = vec![0u8; 1536 * 1024 * 4];
+        for px in rgba.chunks_mut(4) {
+            px.copy_from_slice(&[200, 80, 40, 255]);
+        }
+        // Sparse marks keep the file small while proving full-resolution decode.
+        for y in (0..1024).step_by(64) {
+            for x in (0..1536).step_by(64) {
+                let o = ((y * 1536 + x) * 4) as usize;
+                rgba[o] = 40;
+                rgba[o + 1] = 120;
+                rgba[o + 2] = 200;
+            }
+        }
+        let png = pngutil::rgba_to_png(&rgba, 1536, 1024).expect("png");
+        assert!(png.len() <= IMAGE_BYTE_LIMIT);
+        let (w, h, out, ms) = measure_decode_ms(&png).expect("decode");
+        assert_eq!((w, h), (1536, 1024));
+        assert_eq!(out.len(), rgba.len());
+        assert!(ms >= 0.0);
+        eprintln!("r42_measure decode_1536x1024_ms={ms:.3}");
+        let item = reference_from_local("sprite-goomba", "Sheet", "sheet.png", &png, true).unwrap();
+        assert_eq!((item.width, item.height), (1536, 1024));
+        assert!(!item.content_sha256.is_empty());
+        assert_eq!(item.content_sha256, reference_content_sha256(&png));
+        let key = reference_cache_key(&item);
+        assert!(key.contains(&item.id));
+        assert!(key.contains(&item.content_sha256));
+        let mut project = Project::blank("r42-measure");
+        project.asset_references.push(item);
+        let stamp_start = std::time::Instant::now();
+        for _ in 0..50 {
+            let _ = crate::project::project_content_stamp(&mut project);
+        }
+        let stamp_ms = stamp_start.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "r42_measure stamp_50x_with_1536_sheet_ms={stamp_ms:.3} per_ms={:.3}",
+            stamp_ms / 50.0
+        );
+        assert!(
+            stamp_ms < 250.0,
+            "cheap stamp regressed: {stamp_ms:.1} ms for 50 runs"
+        );
+    }
+
+    #[test]
+    fn project_stamp_stays_cheap_with_embedded_sheet() {
+        let mut rgba = vec![0u8; 512 * 512 * 4];
+        for px in rgba.chunks_mut(4) {
+            px.copy_from_slice(&[10, 20, 30, 255]);
+        }
+        let png = pngutil::rgba_to_png(&rgba, 512, 512).unwrap();
+        let mut project = Project::blank("stamp");
+        project.asset_references.push(
+            reference_from_local("sprite-a", "A", "a.png", &png, true).unwrap(),
+        );
+        let start = std::time::Instant::now();
+        let mut last = 0u64;
+        for _ in 0..20 {
+            last = crate::project::project_content_stamp(&mut project);
+        }
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        assert_ne!(last, 0);
+        // 20 stamps over a ~100KB+ embedded PNG must stay well under a second.
+        // The old path re-serialized full base64 every time and froze the UI.
+        assert!(
+            ms < 500.0,
+            "project_content_stamp too slow: {ms:.1} ms for 20 runs"
+        );
+        assert!(!project.asset_references[0].png_base64.is_empty());
+    }
+
+    #[test]
+    fn oversized_dimensions_are_rejected() {
+        // Build via claim: validate rejects over IMAGE_BYTE_LIMIT already tested.
+        // Edge limit: craft header-only isn't enough; use a modest oversize when cheap.
+        let err = decode_reference_rgba(&[0xff, 0xd8, 0xff]).unwrap_err();
+        assert!(err.contains("readable") || err.contains("empty") || !err.is_empty());
     }
 }

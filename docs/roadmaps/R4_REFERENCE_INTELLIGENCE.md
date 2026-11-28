@@ -10,12 +10,13 @@ Roadmap milestone R4 from [UNMAKER_FIRST_ROADMAP.md](UNMAKER_FIRST_ROADMAP.md).
 | --- | --- |
 | Implementation | Implemented on `cursor/r4-reference-intelligence` |
 | Automated tests | Passing (core + desktop) |
-| GUI framebuffer evidence | R4 under `docs/handoffs/evidence/r4-reference/`; R4.1 under `docs/handoffs/evidence/r41-zoom-restore/` |
+| GUI framebuffer evidence | R4 under `docs/handoffs/evidence/r4-reference/`; R4.1 under `docs/handoffs/evidence/r41-zoom-restore/`; R4.2 under `docs/handoffs/evidence/r42-perf-rom/` |
 | Live paid AI call | Not required for automated tests; offline/mock path covered |
-| Owner acceptance | **Failed on first pass** — reference zoom + Save→Open restore. **R4.1 correction implemented;** owner re-acceptance pending |
+| Owner acceptance | **Failed on first pass** — reference zoom + Save→Open restore; then import slowdown + missing ROM session. **R4.1 + R4.2 corrections implemented;** owner re-acceptance pending |
 
 **R4:** IMPLEMENTED, OWNER ACCEPTANCE FAILED — REFERENCE ZOOM AND SAVE/RESTORE  
 **R4.1:** CORRECTION IMPLEMENTED (not yet owner-accepted)  
+**R4.2:** CORRECTION IMPLEMENTED — import performance + Locate ROM → Verify → Restore (not yet owner-accepted)  
 **R5:** NOT AUTHORIZED
 
 R3.1.1 was **owner-approved for progression** into R4. That approval does not invent mouse-driven or physical 4K GUI evidence that was never recorded for R3.1.1.
@@ -64,14 +65,14 @@ R3.1.1 was **owner-approved for progression** into R4. That approval does not in
 
 | Gate | Result |
 | --- | --- |
-| `cargo test -p nesticles-core --lib` | PASS — 190 after R4.1 (was 187; +3 zoom/rewire/restore) |
+| `cargo test -p nesticles-core --lib` | PASS — 195 after R4.2 (was 190 after R4.1) |
 | `cargo test -p nesticles` | PASS — 68, 1 ignored |
 | `cargo build -p nesticles --release` | PASS |
 | `python3 scripts/repository_safety.py --self-test` | PASS |
 | `python3 scripts/repository_safety.py --worktree` | PASS — no findings |
 | Godot headless (via core godot tests) | PASS in core suite |
 | Live OpenAI | NOT TESTED / OFFLINE ONLY unless owner configures a key and sends |
-| Owner mouse acceptance | UNVERIFIED (framebuffer / env-zoom harness is not mouse-driven Save→Open) |
+| Owner mouse acceptance | UNVERIFIED (framebuffer / env harness is not mouse-driven Locate ROM) |
 
 ## Evidence
 
@@ -92,6 +93,14 @@ R3.1.1 was **owner-approved for progression** into R4. That approval does not in
 - `compact-800x500-reference-zoom12.png` — compact layout
 - `orphan-rewire-restored.png` — ephemeral candidate id recovered onto saved sprite
 - `laptop-1366x768-recon-zoom16.png` — wide layout, reconstruction zoom independent
+
+`docs/handoffs/evidence/r42-perf-rom/` (R4.2 correction):
+
+- `original-sheet-1536x1024.png` — synthetic 1536×1024 sheet used for import/perf evidence (not commercial art)
+- `large-ref-imported-responsive.png` — 1536×1024 reference beside Goomba after import
+- `locate-rom-dialog.png` — Locate Original Cartridge dialog
+- `rom-offline-restored.png` / `compact-rom-offline.png` — Continue without ROM restores sprites + references
+- `rom-verified-with-fixture-ref.png` — verified ROM restore with embedded reference
 
 ## Acceptance checklist (owner)
 
