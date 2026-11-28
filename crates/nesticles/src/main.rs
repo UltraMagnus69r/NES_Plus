@@ -6,6 +6,7 @@ mod keys;
 mod net;
 mod openai;
 mod responsive;
+mod startup;
 mod studio;
 
 include!(concat!(env!("OUT_DIR"), "/player_embed.rs"));

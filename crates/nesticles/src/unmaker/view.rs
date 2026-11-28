@@ -196,7 +196,7 @@ impl NestApp {
             });
     }
 
-    fn brand_mark(&self, ui: &mut egui::Ui, layout: ResponsiveLayout) {
+    pub(crate) fn brand_mark(&self, ui: &mut egui::Ui, layout: ResponsiveLayout) {
         let width = layout.shell_brand_width();
         let height = match layout.density() {
             crate::responsive::LayoutMode::Compact => 48.0,
@@ -2744,6 +2744,7 @@ impl NestApp {
             .or_else(|| goomba.clone())
             .or_else(|| self.project.sprites.first().map(|sprite| sprite.id.clone()));
 
+        self.shell_surface = crate::startup::ShellSurface::Workspace;
         self.workspace = studio::Workspace::Unmaker;
 
         let Some(focus) = focus else {
@@ -3245,6 +3246,10 @@ impl NestApp {
         let Ok(tour) = std::env::var("NESTICLES_R1_TOUR") else {
             return;
         };
+        // R4.3: explicit startup tour leaves the chooser visible (no ROM load).
+        if tour == "startup" {
+            return;
+        }
         if tour == "maker" {
             self.workspace = Workspace::Maker;
             return;

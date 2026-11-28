@@ -137,8 +137,8 @@
 - Alternatives: Persist the whole extraction session. Keep candidate ids and rebuild Discover cards on open. Leave zoom as shared fit-to-panel.
 - Decision: Prefer the published project sprite id when associating. Approve & Save rewires candidate→sprite before write. Open recovers orphan session ids onto the reconstructed sprite and restores UnMaker Reference compare. Independent pane zooms use `native × zoom` with scroll — no `preview_fit` re-clamp on the compare panes. Home → Open a Saved Creation remains the Nesticles project JSON path (same file Save writes); it is not a second creation format.
 - Rationale: Matches owner R4.1 defects without inventing a second project schema or mutating owner saved files during investigation.
-- Consequences: Older projects without `asset_references` still open. Projects saved with only candidate ids are recovered on open when a tagged Goomba sprite exists. Owner re-acceptance of R4/R4.1 is still required. R5 stays unauthorized.
-- Status: Implemented on `cursor/r4-reference-intelligence`. Owner acceptance pending.
+- Consequences: Older projects without `asset_references` still open. Projects saved with only candidate ids are recovered on open when a tagged Goomba sprite exists. R5 stays unauthorized.
+- Status: Implemented on `cursor/r4-reference-intelligence`. **R4 / R4.1 owner-accepted 2026-11-28.**
 
 ## D-015 — Cheap reference stamps and cartridge identity without ROM bytes
 
@@ -148,4 +148,14 @@
 - Decision: Decode reference pixels once per content digest and cache GPU textures. Project dirty stamps temporarily replace heavy base64 with `content_sha256`/lengths via O(1) `String::take` before serialize. Persist `cartridge_source` digests (never ROM bytes). Open JSON → Locate ROM → Verify by SHA-256 → Restore session, with an explicit Continue without ROM / Cancel path and a visible ROM-not-loaded state.
 - Rationale: Matches owner R4.2 defects while preserving portable embedded references and IP rules (no commercial ROM in git or project files).
 - Consequences: Old projects without `cartridge_source` still open; legacy `payload:` tags participate in verification. First-time bind is explicit when no fingerprint exists. Filename equality is never treated as identity. R5 stays unauthorized.
-- Status: Implemented on `cursor/r4-reference-intelligence`. Owner acceptance pending.
+- Status: Implemented on `cursor/r4-reference-intelligence`. **R4 / R4.2 owner-accepted 2026-11-28.**
+
+## D-016 — Startup UnMake / Make chooser without discarding session
+
+- Date: 2026-11-28
+- Problem: Nesticles opened directly into a workspace. Owners wanted an explicit UnMake vs Make start and a way to return to that choice without quitting.
+- Alternatives: Remember last workspace. Separate executables. Always prompt to save/discard when switching. Invent a new CLI deep-link surface.
+- Decision: Every normal launch shows `ShellSurface::StartupSelection` with UnMake and Make cards. Menu → Choose Workspace returns to that surface while keeping project/ROM/extract/dirty memory. Existing `NESTICLES_R1_TOUR` / `NESTICLES_PROJECT` / `NESTICLES_STYLE_OPEN` paths bypass the chooser and stay documented as harness/direct-open — not production deep links. No remember-last-workspace.
+- Rationale: Matches R4.3 product copy while preserving R4.2 in-workspace chips and dirty conventions only when an action would truly replace work.
+- Consequences: Fresh launches always choose. Session banner appears after Choose Workspace. R5 stays unauthorized.
+- Status: Implemented on `cursor/r43-workspace-startup`. Owner acceptance pending.
