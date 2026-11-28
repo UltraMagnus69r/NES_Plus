@@ -19,6 +19,8 @@ pub const MAX_PARTS: usize = 24;
 pub const MAX_CLIPS: usize = 24;
 pub const MAX_SPRITES: usize = 64;
 pub const MAX_SETS: usize = 64;
+pub const MAX_FORMS: usize = 64;
+pub const MAX_ANCHORS: usize = 24;
 pub const HISTORY_LIMIT: usize = 32;
 
 /// How a clip continues after its frames.
@@ -164,6 +166,42 @@ pub struct AnimSet {
     pub fallbacks: Vec<(String, String)>,
 }
 
+/// How a visual form was produced. User-authored content is never labeled extracted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FormAuthorship {
+    #[default]
+    UserAuthored,
+    VerifiedExtracted,
+    Unresolved,
+}
+
+impl FormAuthorship {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::UserAuthored => "User-authored",
+            Self::VerifiedExtracted => "Verified extracted",
+            Self::Unresolved => "Unresolved",
+        }
+    }
+}
+
+/// One coherent visual variation of a character (default, damaged, power-up, …).
+/// A form points at the existing [`SpriteDef`] + [`AnimSet`] pair. It is not a
+/// second animation engine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpriteForm {
+    pub id: String,
+    pub name: String,
+    /// Groups related forms (for example `"goomba"`). Empty means standalone.
+    #[serde(default)]
+    pub character_key: String,
+    pub sprite_id: String,
+    pub anim_set_id: String,
+    #[serde(default)]
+    pub authorship: FormAuthorship,
+}
+
 /// What the renderer should draw for one actor on one tick.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Present {
@@ -218,6 +256,7 @@ pub struct AnimHistory {
 struct AnimSnap {
     sprites: Vec<SpriteDef>,
     sets: Vec<AnimSet>,
+    forms: Vec<SpriteForm>,
     player_sets: Vec<(String, String)>,
     blueprint_sets: Vec<(String, String)>,
 }
@@ -254,6 +293,7 @@ fn snap(project: &Project) -> AnimSnap {
     AnimSnap {
         sprites: project.sprites.clone(),
         sets: project.anim_sets.clone(),
+        forms: project.forms.clone(),
         player_sets: project
             .player_blueprints
             .iter()
@@ -270,6 +310,7 @@ fn snap(project: &Project) -> AnimSnap {
 fn restore(project: &mut Project, snap: AnimSnap) {
     project.sprites = snap.sprites;
     project.anim_sets = snap.sets;
+    project.forms = snap.forms;
     for (id, set_id) in snap.player_sets {
         if let Some(blueprint) = project
             .player_blueprints
@@ -717,6 +758,458 @@ pub fn rename_clip(
     }
     clip.name = trimmed.to_string();
     Ok(())
+}
+
+pub fn duplicate_clip(
+    project: &mut Project,
+    set_id: &str,
+    clip_id: &str,
+) -> Result<String, String> {
+    let set = set_mut(project, set_id)?;
+    if set.clips.len() >= MAX_CLIPS {
+        return Err(format!("An animation can hold {MAX_CLIPS} states."));
+    }
+    let source = clip_mut(set, clip_id)?.clone();
+    let id = nid("clip-");
+    set.clips.push(Clip {
+        id: id.clone(),
+        name: format!("{} copy", source.name),
+        frame_ids: source.frame_ids,
+        ticks: source.ticks,
+        playback: source.playback,
+        facing: source.facing,
+    });
+    Ok(id)
+}
+
+pub fn delete_clip(project: &mut Project, set_id: &str, clip_id: &str) -> Result<(), String> {
+    let set = set_mut(project, set_id)?;
+    let before = set.clips.len();
+    set.clips.retain(|clip| clip.id != clip_id);
+    if set.clips.len() == before {
+        return Err("That clip is not on this animation.".into());
+    }
+    set.fallbacks.retain(|(_, target)| target != clip_id);
+    Ok(())
+}
+
+pub fn clip_total_ticks(clip: &Clip) -> u32 {
+    if clip.ticks.is_empty() {
+        return clip.frame_ids.len() as u32 * 6;
+    }
+    clip.ticks.iter().copied().sum()
+}
+
+pub fn set_origin(
+    project: &mut Project,
+    sprite_id: &str,
+    origin_x: i32,
+    origin_y: i32,
+) -> Result<(), String> {
+    let sprite = sprite_mut(project, sprite_id)?;
+    sprite.origin_x = origin_x;
+    sprite.origin_y = origin_y;
+    Ok(())
+}
+
+pub fn add_anchor(
+    project: &mut Project,
+    sprite_id: &str,
+    name: &str,
+    x: i32,
+    y: i32,
+) -> Result<(), String> {
+    let sprite = sprite_mut(project, sprite_id)?;
+    if sprite.anchors.len() >= MAX_ANCHORS {
+        return Err(format!("A sprite can hold {MAX_ANCHORS} anchors."));
+    }
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("An anchor needs a name.".into());
+    }
+    if sprite
+        .anchors
+        .iter()
+        .any(|anchor| anchor.name.eq_ignore_ascii_case(trimmed))
+    {
+        return Err("That anchor name is already used on this sprite.".into());
+    }
+    sprite.anchors.push(Anchor {
+        name: trimmed.to_string(),
+        x,
+        y,
+    });
+    Ok(())
+}
+
+pub fn set_anchor(
+    project: &mut Project,
+    sprite_id: &str,
+    name: &str,
+    x: i32,
+    y: i32,
+) -> Result<(), String> {
+    let sprite = sprite_mut(project, sprite_id)?;
+    let Some(anchor) = sprite
+        .anchors
+        .iter_mut()
+        .find(|anchor| anchor.name.eq_ignore_ascii_case(name))
+    else {
+        return Err("That anchor is not on this sprite.".into());
+    };
+    anchor.x = x;
+    anchor.y = y;
+    Ok(())
+}
+
+pub fn rename_anchor(
+    project: &mut Project,
+    sprite_id: &str,
+    old_name: &str,
+    new_name: &str,
+) -> Result<(), String> {
+    let sprite = sprite_mut(project, sprite_id)?;
+    let trimmed = new_name.trim();
+    if trimmed.is_empty() {
+        return Err("An anchor needs a name.".into());
+    }
+    if !old_name.eq_ignore_ascii_case(trimmed)
+        && sprite
+            .anchors
+            .iter()
+            .any(|anchor| anchor.name.eq_ignore_ascii_case(trimmed))
+    {
+        return Err("That anchor name is already used on this sprite.".into());
+    }
+    let Some(anchor) = sprite
+        .anchors
+        .iter_mut()
+        .find(|anchor| anchor.name.eq_ignore_ascii_case(old_name))
+    else {
+        return Err("That anchor is not on this sprite.".into());
+    };
+    anchor.name = trimmed.to_string();
+    Ok(())
+}
+
+pub fn delete_anchor(project: &mut Project, sprite_id: &str, name: &str) -> Result<(), String> {
+    let sprite = sprite_mut(project, sprite_id)?;
+    let before = sprite.anchors.len();
+    sprite
+        .anchors
+        .retain(|anchor| !anchor.name.eq_ignore_ascii_case(name));
+    if sprite.anchors.len() == before {
+        return Err("That anchor is not on this sprite.".into());
+    }
+    Ok(())
+}
+
+pub fn set_frame_ticks(
+    project: &mut Project,
+    sprite_id: &str,
+    frame_id: &str,
+    ticks: u32,
+) -> Result<(), String> {
+    let sprite = sprite_mut(project, sprite_id)?;
+    let frame = frame_mut(sprite, frame_id)?;
+    frame.ticks = ticks.max(1);
+    Ok(())
+}
+
+/// Ensure every animation set has a Default form. Existing saved forms are kept.
+/// Synthesized forms are labeled by sprite provenance tags, not invented content.
+pub fn ensure_default_forms(project: &mut Project) {
+    for set in project.anim_sets.clone() {
+        if project
+            .forms
+            .iter()
+            .any(|form| form.anim_set_id == set.id && form.sprite_id == set.sprite_id)
+        {
+            continue;
+        }
+        if project.forms.len() >= MAX_FORMS {
+            break;
+        }
+        let authorship = project
+            .sprites
+            .iter()
+            .find(|sprite| sprite.id == set.sprite_id)
+            .map(|sprite| {
+                if sprite.tags.iter().any(|tag| tag == crate::reconstruct::TAG)
+                    || sprite.tags.iter().any(|tag| tag.starts_with("payload:"))
+                {
+                    FormAuthorship::VerifiedExtracted
+                } else {
+                    FormAuthorship::UserAuthored
+                }
+            })
+            .unwrap_or(FormAuthorship::Unresolved);
+        let character_key = project
+            .sprites
+            .iter()
+            .find(|sprite| sprite.id == set.sprite_id)
+            .map(|sprite| sprite.name.to_ascii_lowercase())
+            .unwrap_or_default();
+        project.forms.push(SpriteForm {
+            id: nid("form-"),
+            name: "Default".into(),
+            character_key,
+            sprite_id: set.sprite_id,
+            anim_set_id: set.id,
+            authorship,
+        });
+    }
+}
+
+pub fn create_form(
+    project: &mut Project,
+    name: &str,
+    character_key: &str,
+    sprite_id: &str,
+    anim_set_id: &str,
+) -> Result<String, String> {
+    if project.forms.len() >= MAX_FORMS {
+        return Err(format!("A project can hold {MAX_FORMS} forms."));
+    }
+    if project.sprites.iter().all(|sprite| sprite.id != sprite_id) {
+        return Err("That sprite is not in the project. The form was not created.".into());
+    }
+    if project.anim_sets.iter().all(|set| set.id != anim_set_id) {
+        return Err("That animation is not in the project. The form was not created.".into());
+    }
+    let set = project
+        .anim_sets
+        .iter()
+        .find(|set| set.id == anim_set_id)
+        .unwrap();
+    if set.sprite_id != sprite_id {
+        return Err("That animation belongs to a different sprite. The form was not created.".into());
+    }
+    let trimmed = name.trim();
+    let name = if trimmed.is_empty() {
+        "Form".to_string()
+    } else {
+        trimmed.to_string()
+    };
+    let id = nid("form-");
+    project.forms.push(SpriteForm {
+        id: id.clone(),
+        name,
+        character_key: character_key.trim().to_string(),
+        sprite_id: sprite_id.into(),
+        anim_set_id: anim_set_id.into(),
+        authorship: FormAuthorship::UserAuthored,
+    });
+    Ok(id)
+}
+
+pub fn rename_form(project: &mut Project, form_id: &str, name: &str) -> Result<(), String> {
+    let form = form_mut(project, form_id)?;
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("A form needs a name.".into());
+    }
+    form.name = trimmed.to_string();
+    Ok(())
+}
+
+/// Duplicate a form by cloning its sprite frames and animation set.
+/// The new form is always labeled user-authored.
+pub fn duplicate_form(project: &mut Project, form_id: &str) -> Result<String, String> {
+    ensure_default_forms(project);
+    let source = project
+        .forms
+        .iter()
+        .find(|form| form.id == form_id)
+        .cloned()
+        .ok_or_else(|| "That form is not in the project.".to_string())?;
+    if project.forms.len() >= MAX_FORMS {
+        return Err(format!("A project can hold {MAX_FORMS} forms."));
+    }
+    if project.sprites.len() >= MAX_SPRITES {
+        return Err(format!("This project already has {MAX_SPRITES} sprites."));
+    }
+    if project.anim_sets.len() >= MAX_SETS {
+        return Err(format!("This project already has {MAX_SETS} animations."));
+    }
+    let sprite = project
+        .sprites
+        .iter()
+        .find(|sprite| sprite.id == source.sprite_id)
+        .cloned()
+        .ok_or_else(|| "That form's sprite is missing.".to_string())?;
+    let set = project
+        .anim_sets
+        .iter()
+        .find(|set| set.id == source.anim_set_id)
+        .cloned()
+        .ok_or_else(|| "That form's animation is missing.".to_string())?;
+
+    let mut frame_map = std::collections::HashMap::new();
+    let mut new_sprite = sprite.clone();
+    new_sprite.id = nid("spr-");
+    new_sprite.name = format!("{} copy", sprite.name);
+    new_sprite.tags.retain(|tag| {
+        tag != crate::reconstruct::TAG && !tag.starts_with("payload:")
+    });
+    new_sprite.tags.push("user-authored".into());
+    for frame in &mut new_sprite.frames {
+        let old = frame.id.clone();
+        frame.id = nid("frm-");
+        for part in &mut frame.parts {
+            part.id = nid("prt-");
+        }
+        frame_map.insert(old, frame.id.clone());
+    }
+    let new_sprite_id = new_sprite.id.clone();
+    project.sprites.push(new_sprite);
+
+    let mut new_set = set.clone();
+    new_set.id = nid("aset-");
+    new_set.name = format!("{} copy", set.name);
+    new_set.sprite_id = new_sprite_id.clone();
+    for clip in &mut new_set.clips {
+        clip.id = nid("clip-");
+        for frame_id in &mut clip.frame_ids {
+            if let Some(mapped) = frame_map.get(frame_id) {
+                *frame_id = mapped.clone();
+            }
+        }
+    }
+    let new_set_id = new_set.id.clone();
+    project.anim_sets.push(new_set);
+
+    let id = nid("form-");
+    project.forms.push(SpriteForm {
+        id: id.clone(),
+        name: format!("{} copy", source.name),
+        character_key: source.character_key,
+        sprite_id: new_sprite_id,
+        anim_set_id: new_set_id,
+        authorship: FormAuthorship::UserAuthored,
+    });
+    Ok(id)
+}
+
+pub fn delete_form(project: &mut Project, form_id: &str) -> Result<(), String> {
+    let before = project.forms.len();
+    project.forms.retain(|form| form.id != form_id);
+    if project.forms.len() == before {
+        return Err("That form is not in the project.".into());
+    }
+    Ok(())
+}
+
+/// Align every part of a frame so the sprite origin sits at the frame's
+/// bounding-box center. Does not change source pixels.
+pub fn center_frame_on_origin(
+    project: &mut Project,
+    sprite_id: &str,
+    frame_id: &str,
+) -> Result<(), String> {
+    let sprite = sprite_mut(project, sprite_id)?;
+    let origin_x = sprite.origin_x;
+    let origin_y = sprite.origin_y;
+    let frame = frame_mut(sprite, frame_id)?;
+    if frame.parts.is_empty() {
+        return Ok(());
+    }
+    let mut min_x = i32::MAX;
+    let mut min_y = i32::MAX;
+    let mut max_x = i32::MIN;
+    let mut max_y = i32::MIN;
+    for part in &frame.parts {
+        min_x = min_x.min(part.x);
+        min_y = min_y.min(part.y);
+        max_x = max_x.max(part.x + 8);
+        max_y = max_y.max(part.y + 8);
+    }
+    let cx = (min_x + max_x) / 2;
+    let cy = (min_y + max_y) / 2;
+    let dx = origin_x - cx;
+    let dy = origin_y - cy;
+    for part in &mut frame.parts {
+        part.x += dx;
+        part.y += dy;
+    }
+    Ok(())
+}
+
+/// Copy-on-write stamp one pixel onto the asset referenced by a part.
+/// Shared assets used by other frames are duplicated first.
+pub fn stamp_frame_pixel(
+    project: &mut Project,
+    sprite_id: &str,
+    frame_id: &str,
+    part_id: &str,
+    local_x: i32,
+    local_y: i32,
+    rgba: [u8; 4],
+) -> Result<(), String> {
+    let asset_id = {
+        let sprite = sprite_mut(project, sprite_id)?;
+        let frame = frame_mut(sprite, frame_id)?;
+        let part = part_mut(frame, part_id)?;
+        part.asset_id.clone()
+    };
+    let shared = project.sprites.iter().any(|sprite| {
+        sprite.frames.iter().any(|frame| {
+            let other = sprite.id != sprite_id || frame.id != frame_id;
+            other
+                && frame
+                    .parts
+                    .iter()
+                    .any(|part| part.asset_id == asset_id)
+        })
+    });
+    let target_asset = if shared {
+        let source = project
+            .asset(&asset_id)
+            .cloned()
+            .ok_or_else(|| "That picture is not in the project.".to_string())?;
+        let image = asset_image(&source)?;
+        let new_id = nid("img-");
+        let mut copy = source;
+        copy.id = new_id.clone();
+        copy.name = format!("{} edit", copy.name);
+        copy.rgba_base64 = b64_encode(&image.rgba);
+        copy.png_base64.clear();
+        project.assets.push(copy);
+        let sprite = sprite_mut(project, sprite_id)?;
+        let frame = frame_mut(sprite, frame_id)?;
+        let part = part_mut(frame, part_id)?;
+        part.asset_id = new_id.clone();
+        new_id
+    } else {
+        asset_id
+    };
+    let asset = project
+        .assets
+        .iter_mut()
+        .find(|asset| asset.id == target_asset)
+        .ok_or_else(|| "That picture is not in the project.".to_string())?;
+    let mut image = asset_image(asset)?;
+    write_pixel(&mut image, local_x, local_y, rgba)?;
+    asset.rgba_base64 = b64_encode(&image.rgba);
+    asset.png_base64.clear();
+    Ok(())
+}
+
+fn write_pixel(image: &mut ImageBuf, x: i32, y: i32, rgba: [u8; 4]) -> Result<(), String> {
+    if x < 0 || y < 0 || x as u32 >= image.w || y as u32 >= image.h {
+        return Err("That pixel is outside the picture.".into());
+    }
+    let index = ((y as u32 * image.w + x as u32) * 4) as usize;
+    image.rgba[index..index + 4].copy_from_slice(&rgba);
+    Ok(())
+}
+
+fn form_mut<'a>(project: &'a mut Project, id: &str) -> Result<&'a mut SpriteForm, String> {
+    project
+        .forms
+        .iter_mut()
+        .find(|form| form.id == id)
+        .ok_or_else(|| "That form is not in the project.".into())
 }
 
 /// Explicit chain. Run uses Walk only when the author adds that fallback.
@@ -2078,5 +2571,176 @@ mod tests {
         }
         let _ = TILE;
         project
+    }
+
+    #[test]
+    fn r5_frame_clip_form_origin_anchor_and_persistence() {
+        let (mut project, sprite, frame) = one_sprite();
+        paint(&mut project, &sprite, &frame, "red", 0, 0);
+        let set = create_set(&mut project, "Explorer", &sprite).unwrap();
+        let walk = add_clip(&mut project, &set, "walk").unwrap();
+        append_frame_to_clip(&mut project, &set, &walk, &frame, 8).unwrap();
+        let copy = duplicate_frame(&mut project, &sprite, &frame).unwrap();
+        append_frame_to_clip(&mut project, &set, &walk, &copy, 4).unwrap();
+        reorder_clip(&mut project, &set, &walk, 1, 0).unwrap();
+        set_clip_ticks(&mut project, &set, &walk, 0, 12).unwrap();
+        assert_eq!(project.anim_sets[0].clips[0].ticks[0], 12);
+        assert_eq!(project.anim_sets[0].clips[0].frame_ids[0], copy);
+
+        let defeat = add_clip(&mut project, &set, "defeat").unwrap();
+        set_playback(&mut project, &set, &defeat, Playback::Once).unwrap();
+        append_frame_to_clip(&mut project, &set, &defeat, &frame, 8).unwrap();
+        let once = present(&project, &set, "defeat", 1, 100);
+        assert_eq!(once.clip_name, "defeat");
+        assert!(clip_finished(
+            &project.anim_sets[0].clips.iter().find(|c| c.id == defeat).unwrap(),
+            &project.sprites[0],
+            100
+        ));
+
+        let cloned = duplicate_clip(&mut project, &set, &walk).unwrap();
+        rename_clip(&mut project, &set, &cloned, "run").unwrap();
+        assert_eq!(
+            project.anim_sets[0]
+                .clips
+                .iter()
+                .find(|c| c.id == cloned)
+                .unwrap()
+                .name,
+            "run"
+        );
+        delete_clip(&mut project, &set, &cloned).unwrap();
+        assert!(project.anim_sets[0].clips.iter().all(|c| c.id != cloned));
+
+        ensure_default_forms(&mut project);
+        assert_eq!(project.forms.len(), 1);
+        assert_eq!(project.forms[0].name, "Default");
+        let form = create_form(&mut project, "Damaged", "explorer", &sprite, &set).unwrap();
+        rename_form(&mut project, &form, "Scarred").unwrap();
+        let dup = duplicate_form(&mut project, &form).unwrap();
+        assert_eq!(project.forms.len(), 3);
+        assert_eq!(
+            project.forms.iter().find(|f| f.id == dup).unwrap().authorship,
+            FormAuthorship::UserAuthored
+        );
+        delete_form(&mut project, &form).unwrap();
+        assert!(project.forms.iter().all(|f| f.id != form));
+
+        set_origin(&mut project, &sprite, -2, 18).unwrap();
+        add_anchor(&mut project, &sprite, "grip", 3, 4).unwrap();
+        set_anchor(&mut project, &sprite, "grip", 5, 6).unwrap();
+        rename_anchor(&mut project, &sprite, "grip", "hand").unwrap();
+        assert_eq!(anchor_of(&project.sprites[0], "hand"), (5, 6));
+        assert_eq!(anchor_of(&project.sprites[0], "origin"), (-2, 18));
+        delete_anchor(&mut project, &sprite, "hand").unwrap();
+        assert!(project.sprites[0]
+            .anchors
+            .iter()
+            .all(|a| a.name != "hand"));
+
+        center_frame_on_origin(&mut project, &sprite, &frame).unwrap();
+        let mut history = AnimHistory::default();
+        history.capture(&project);
+        set_origin(&mut project, &sprite, 0, 0).unwrap();
+        assert!(history.undo(&mut project));
+        assert_eq!(
+            (project.sprites[0].origin_x, project.sprites[0].origin_y),
+            (-2, 18)
+        );
+        assert!(history.redo(&mut project));
+        assert_eq!(
+            (project.sprites[0].origin_x, project.sprites[0].origin_y),
+            (0, 0)
+        );
+
+        let text = serde_json::to_string(&project).unwrap();
+        let loaded: Project = serde_json::from_str(&text).unwrap();
+        assert!(!loaded.forms.is_empty());
+        assert_eq!(loaded.sprites[0].origin_x, 0);
+        let old: Project = serde_json::from_str(
+            r#"{"name":"Old","assets":[],"levels":[]}"#,
+        )
+        .unwrap();
+        assert!(old.forms.is_empty());
+    }
+
+    #[test]
+    fn r5_goomba_walk_loops_and_defeat_stays_one_shot() {
+        let (mut project, sprite, frame) = one_sprite();
+        paint(&mut project, &sprite, &frame, "red", 0, 0);
+        let a = duplicate_frame(&mut project, &sprite, &frame).unwrap();
+        let set = create_set(&mut project, "Goomba", &sprite).unwrap();
+        let walk = add_clip(&mut project, &set, "walk").unwrap();
+        set_playback(&mut project, &set, &walk, Playback::Loop).unwrap();
+        append_frame_to_clip(&mut project, &set, &walk, &frame, 8).unwrap();
+        append_frame_to_clip(&mut project, &set, &walk, &a, 8).unwrap();
+        let defeat = add_clip(&mut project, &set, "defeat").unwrap();
+        set_playback(&mut project, &set, &defeat, Playback::Once).unwrap();
+        append_frame_to_clip(&mut project, &set, &defeat, &frame, 8).unwrap();
+        let early = select_frame(&project, &set, "walk", 1, 0).unwrap();
+        let later = select_frame(&project, &set, "walk", 1, 16).unwrap();
+        assert_eq!(early.frame_id, frame);
+        assert_eq!(later.frame_id, frame);
+        let mid = select_frame(&project, &set, "walk", 1, 8).unwrap();
+        assert_eq!(mid.frame_id, a);
+        let held = select_frame(&project, &set, "defeat", 1, 80).unwrap();
+        assert_eq!(held.frame_id, frame);
+        assert!(clip_finished(
+            &project.anim_sets[0]
+                .clips
+                .iter()
+                .find(|c| c.id == defeat)
+                .unwrap(),
+            &project.sprites[0],
+            80
+        ));
+    }
+
+    #[test]
+    fn r5_stamp_pixel_copies_shared_artwork() {
+        let (mut project, sprite, frame) = one_sprite();
+        let part = paint(&mut project, &sprite, &frame, "red", 0, 0);
+        let other = duplicate_frame(&mut project, &sprite, &frame).unwrap();
+        stamp_frame_pixel(&mut project, &sprite, &frame, &part, 0, 0, [1, 2, 3, 255]).unwrap();
+        let edited = &project.sprites[0].frames[0].parts[0].asset_id;
+        let other_asset = &project.sprites[0].frames[1].parts[0].asset_id;
+        assert_ne!(edited, other_asset);
+        assert_eq!(other_asset, "red");
+        let image = asset_image(project.asset(edited).unwrap()).unwrap();
+        assert_eq!(&image.rgba[0..4], &[1, 2, 3, 255]);
+        let _ = other;
+    }
+
+    #[test]
+    fn r5_preview_responds_to_timing_edits() {
+        let (mut project, sprite, frame) = one_sprite();
+        paint(&mut project, &sprite, &frame, "red", 0, 0);
+        let second = duplicate_frame(&mut project, &sprite, &frame).unwrap();
+        project.sprites[0]
+            .frames
+            .iter_mut()
+            .find(|f| f.id == second)
+            .unwrap()
+            .parts[0]
+            .asset_id = "blue".into();
+        let set = create_set(&mut project, "Timing", &sprite).unwrap();
+        let clip = add_clip(&mut project, &set, "walk").unwrap();
+        append_frame_to_clip(&mut project, &set, &clip, &frame, 4).unwrap();
+        append_frame_to_clip(&mut project, &set, &clip, &second, 4).unwrap();
+        let before = present(&project, &set, "walk", 1, 4);
+        assert_eq!(&before.rgba[0..3], &[40, 80, 200]);
+        set_clip_ticks(&mut project, &set, &clip, 0, 10).unwrap();
+        let after = present(&project, &set, "walk", 1, 4);
+        assert_eq!(&after.rgba[0..3], &[200, 40, 40]);
+        assert_eq!(
+            clip_total_ticks(
+                project.anim_sets[0]
+                    .clips
+                    .iter()
+                    .find(|c| c.id == clip)
+                    .unwrap()
+            ),
+            14
+        );
     }
 }

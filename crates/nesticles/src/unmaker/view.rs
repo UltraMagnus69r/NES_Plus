@@ -18,6 +18,7 @@ use eframe::egui::{
     TextureOptions, Vec2,
 };
 use nesticles_core::codec::{decode_tile, Codec};
+use nesticles_core::ensure_default_forms;
 use nesticles_core::pipeline::{
     approve_candidate, fail_candidate, ignore_candidate, inspect_nes, job_cancel, puzzle_from,
     reinspect, restore_candidate, FailReason, SMB1_PAYLOAD_SHA256,
@@ -3283,6 +3284,42 @@ impl NestApp {
             return;
         }
         if tour == "home" {
+            return;
+        }
+        // R5 shot harness: open Create → Animate without inventing a cartridge.
+        // Pair with NESTICLES_PROJECT so sprites/clips are already in memory.
+        if tour == "animate" || tour == "create" {
+            self.workspace = Workspace::Unmaker;
+            self.studio.state.stage = Stage::Create;
+            self.studio.state.create_animate = tour == "animate";
+            ensure_default_forms(&mut self.project);
+            if let Some(form) = self.project.forms.first() {
+                self.form_id = Some(form.id.clone());
+                self.sprite_id = Some(form.sprite_id.clone());
+                self.set_id = Some(form.anim_set_id.clone());
+                self.clip_id = self
+                    .project
+                    .anim_sets
+                    .iter()
+                    .find(|set| set.id == form.anim_set_id)
+                    .and_then(|set| {
+                        set.clips
+                            .iter()
+                            .find(|clip| clip.name == "walk")
+                            .or_else(|| set.clips.first())
+                            .map(|clip| clip.id.clone())
+                    });
+            } else if let Some(set) = self.project.anim_sets.first() {
+                self.set_id = Some(set.id.clone());
+                self.sprite_id = Some(set.sprite_id.clone());
+                self.clip_id = set
+                    .clips
+                    .iter()
+                    .find(|clip| clip.name == "walk")
+                    .or_else(|| set.clips.first())
+                    .map(|clip| clip.id.clone());
+            }
+            self.anim_playing = true;
             return;
         }
         let Some(path) = std::env::var("NESTICLES_ROM").ok() else {

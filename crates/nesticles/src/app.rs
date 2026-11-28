@@ -41,12 +41,20 @@ use nesticles_core::terrain::{
 use nesticles_core::wav::{import_audio, read_pcm_wav, wav_from_samples};
 use nesticles_core::{
     add_entrance, add_return, assign_cell, clear_exit, clear_named_exit, compose_fixture,
-    enemy_from_archetype, enemy_role, ensure_legacy_blueprints, ensure_legacy_transitions,
-    facing_label, gameplay_options, load_project_json, new_player_blueprint, placed_fixture,
-    placement_label, power_from_label, power_label, remove_entrance, remove_return, resolve_player,
-    resolve_warp_arrival, set_exit, set_placement_warp, suggest_kind, update_entrance, LegacyBlock,
-    LegacyHazard, LegacyItem,
+    enemy_from_archetype, enemy_role, ensure_default_forms, ensure_legacy_blueprints,
+    ensure_legacy_transitions, facing_label, gameplay_options, load_project_json,
+    new_player_blueprint, placed_fixture, placement_label, power_from_label, power_label,
+    remove_entrance, remove_return, resolve_player, resolve_warp_arrival, set_exit,
+    set_placement_warp, suggest_kind, update_entrance, LegacyBlock, LegacyHazard, LegacyItem,
 };
+
+/// Bounded pixel tool for R5 frame artwork edits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum PixelTool {
+    #[default]
+    Pencil,
+    Eraser,
+}
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::process::Child;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -237,6 +245,7 @@ pub struct NestApp {
     part_id: Option<String>,
     set_id: Option<String>,
     clip_id: Option<String>,
+    form_id: Option<String>,
     anim_zoom: f32,
     anim_playing: bool,
     anim_speed: f32,
@@ -249,6 +258,15 @@ pub struct NestApp {
     sheet_margin: u32,
     sheet_spacing: u32,
     anim_dragging: bool,
+    /// Draw origin and anchor markers on the animation preview.
+    show_anim_markers: bool,
+    /// Ghost the previous timeline frame under the current preview.
+    onion_skin: bool,
+    /// Selected named anchor for editing (sprite-scoped).
+    anchor_name: String,
+    /// Bounded pixel tool: pencil draws, eraser clears alpha.
+    pixel_tool: PixelTool,
+    pixel_rgba: [u8; 4],
     anim_textures: HashMap<String, TextureHandle>,
     extract: pipeline_ui::ExtractUi,
     studio: unmaker::StudioUi,
@@ -440,6 +458,7 @@ impl NestApp {
             part_id: None,
             set_id: None,
             clip_id: None,
+            form_id: None,
             anim_zoom: 6.0,
             anim_playing: false,
             anim_speed: 1.0,
@@ -452,6 +471,11 @@ impl NestApp {
             sheet_margin: 0,
             sheet_spacing: 0,
             anim_dragging: false,
+            show_anim_markers: true,
+            onion_skin: false,
+            anchor_name: "feet".into(),
+            pixel_tool: PixelTool::Pencil,
+            pixel_rgba: [248, 224, 176, 255],
             anim_textures: HashMap::new(),
             extract: pipeline_ui::ExtractUi::default(),
             studio: unmaker::StudioUi::default(),
@@ -4599,6 +4623,7 @@ impl NestApp {
         restore_rom_session: bool,
     ) {
         self.project = project;
+        ensure_default_forms(&mut self.project);
         self.textures.clear();
         self.anim_textures.clear();
         self.sprite_id = None;
@@ -4606,6 +4631,7 @@ impl NestApp {
         self.part_id = None;
         self.set_id = None;
         self.clip_id = None;
+        self.form_id = None;
         self.anim_history = nesticles_core::AnimHistory::default();
         self.tex_epoch = self.tex_epoch.wrapping_add(1);
         self.level_sel = 0;

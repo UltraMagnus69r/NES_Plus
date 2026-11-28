@@ -506,6 +506,10 @@ pub struct Project {
     /// Named animations for those sprites. Old projects omit this.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub anim_sets: Vec<AnimSet>,
+    /// Visual forms (default / alternate) pointing at sprite + anim set pairs.
+    /// Old projects omit this; the editor may synthesize a Default form in memory.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forms: Vec<crate::anim::SpriteForm>,
     /// Restricted behavior graphs. Old projects omit this. Not scripts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub behaviors: Vec<BehaviorGraph>,
@@ -554,6 +558,7 @@ impl Project {
             player_blueprints: Vec::new(),
             sprites: Vec::new(),
             anim_sets: Vec::new(),
+            forms: Vec::new(),
             behaviors: Vec::new(),
             issue_decisions: Vec::new(),
             asset_references: Vec::new(),

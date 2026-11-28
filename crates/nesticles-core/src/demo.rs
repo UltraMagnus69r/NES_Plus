@@ -347,6 +347,7 @@ pub fn demo_project() -> Project {
         player_blueprints: Vec::new(),
         sprites: Vec::new(),
         anim_sets: Vec::new(),
+        forms: Vec::new(),
         behaviors: Vec::new(),
         issue_decisions: Vec::new(),
         asset_references: Vec::new(),
