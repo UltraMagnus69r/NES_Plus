@@ -420,6 +420,42 @@ pub struct OverNode {
     pub links: Vec<String>,
 }
 
+/// Stable cartridge identity persisted with a creation. Never stores ROM bytes.
+/// Old projects omit this; legacy Goomba rows may still carry a `payload:` sprite tag.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CartridgeSource {
+    /// SHA-256 of the full cartridge file bytes.
+    #[serde(default)]
+    pub sha256: String,
+    /// SHA-256 of the PRG+CHR payload (filename-independent identity).
+    #[serde(default)]
+    pub payload_sha256: String,
+    #[serde(default)]
+    pub format: String,
+    #[serde(default)]
+    pub mapper: u16,
+    #[serde(default)]
+    pub prg_bytes: usize,
+    #[serde(default)]
+    pub chr_bytes: usize,
+    #[serde(default)]
+    pub mirroring: String,
+    #[serde(default)]
+    pub nes2: bool,
+    #[serde(default)]
+    pub trainer: bool,
+    #[serde(default)]
+    pub profile_id: String,
+    #[serde(default)]
+    pub profile_label: String,
+    /// Basename hint only. Equality of names does not prove identity.
+    #[serde(default)]
+    pub filename_hint: String,
+    /// Optional last absolute path on this machine. Must be re-verified before use.
+    #[serde(default)]
+    pub last_path: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Project {
     pub name: String,
@@ -477,6 +513,17 @@ pub struct Project {
     /// A decision is not a sprite, a blueprint, or a verified ROM finding.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub issue_decisions: Vec<crate::issues::Decision>,
+    /// R4 references associated with stable asset ids. Old projects omit this.
+    /// Embedded images live in the owner's project file, not in GitHub fixtures.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asset_references: Vec<crate::ref_intel::AssetReference>,
+    /// Optional AI assist review records. Suggestions only; never auto-applied.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ai_assist_records: Vec<crate::ref_intel::AiAssistRecord>,
+    /// Cartridge identity for Open JSON → Locate ROM → Verify → Restore.
+    /// Never contains ROM bytes. Old projects omit this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cartridge_source: Option<CartridgeSource>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -509,7 +556,50 @@ impl Project {
             anim_sets: Vec::new(),
             behaviors: Vec::new(),
             issue_decisions: Vec::new(),
+            asset_references: Vec::new(),
+            ai_assist_records: Vec::new(),
+            cartridge_source: None,
         }
+    }
+
+    /// True when this creation is tied to a cartridge investigation (explicit
+    /// identity, payload-tagged reconstruction, or a non-original style source).
+    pub fn needs_cartridge_session(&self) -> bool {
+        if self.cartridge_source.is_some() {
+            return true;
+        }
+        if self.sprites.iter().any(|sprite| {
+            sprite.tags.iter().any(|tag| tag.starts_with("payload:"))
+                || sprite.tags.iter().any(|tag| tag == crate::reconstruct::TAG)
+        }) {
+            return true;
+        }
+        self.styles
+            .iter()
+            .any(|style| !style.source.is_empty() && style.source != "original")
+    }
+
+    /// Payload digest recorded on the project, preferring `cartridge_source`,
+    /// then a `payload:` sprite tag. Empty when unknown (legacy first-time verify).
+    pub fn recorded_payload_sha256(&self) -> String {
+        if let Some(src) = &self.cartridge_source {
+            if !src.payload_sha256.is_empty() {
+                return src.payload_sha256.clone();
+            }
+            if !src.sha256.is_empty() {
+                return src.sha256.clone();
+            }
+        }
+        for sprite in &self.sprites {
+            for tag in &sprite.tags {
+                if let Some(rest) = tag.strip_prefix("payload:") {
+                    if !rest.is_empty() {
+                        return rest.to_string();
+                    }
+                }
+            }
+        }
+        String::new()
     }
 
     /// Add a style for a cartridge. The same source file does not create a second style.
@@ -607,6 +697,53 @@ impl Project {
         }
         lines.join("\n")
     }
+}
+
+/// FNV-1a stamp used by the desktop dirty check.
+///
+/// Temporarily swaps multi-megabyte base64 fields for short digests/lengths
+/// (`String::take` is O(1)), serializes, then restores. Callers must not
+/// observe the project mid-stamp. This keeps import of a 1536×1024 reference
+/// from forcing a multi-MB JSON walk every UI dirty poll.
+pub fn project_content_stamp(project: &mut Project) -> u64 {
+    let mut stolen_refs = Vec::with_capacity(project.asset_references.len());
+    for item in &mut project.asset_references {
+        let original = std::mem::take(&mut item.png_base64);
+        item.png_base64 = if !item.content_sha256.is_empty() {
+            item.content_sha256.clone()
+        } else {
+            format!("len:{}", original.len())
+        };
+        stolen_refs.push(original);
+    }
+    let mut stolen_assets = Vec::with_capacity(project.assets.len());
+    for asset in &mut project.assets {
+        let png = std::mem::take(&mut asset.png_base64);
+        let rgba = std::mem::take(&mut asset.rgba_base64);
+        let wav = std::mem::take(&mut asset.wav_base64);
+        asset.png_base64 = format!("len:{}", png.len());
+        asset.rgba_base64 = format!("len:{}", rgba.len());
+        asset.wav_base64 = format!("len:{}", wav.len());
+        stolen_assets.push((png, rgba, wav));
+    }
+
+    let mut hash = 0xcbf29ce484222325u64;
+    if let Ok(bytes) = serde_json::to_vec(&*project) {
+        for byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+
+    for (item, original) in project.asset_references.iter_mut().zip(stolen_refs) {
+        item.png_base64 = original;
+    }
+    for (asset, (png, rgba, wav)) in project.assets.iter_mut().zip(stolen_assets) {
+        asset.png_base64 = png;
+        asset.rgba_base64 = rgba;
+        asset.wav_base64 = wav;
+    }
+    hash
 }
 
 pub fn audit_course(project: &Project, level_id: &str) -> Result<String, String> {

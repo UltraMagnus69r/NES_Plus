@@ -25,6 +25,7 @@ pub mod pngutil;
 pub mod project;
 pub mod reconstruct;
 pub mod reference;
+pub mod ref_intel;
 pub mod terrain;
 pub mod tools;
 pub mod transition;
@@ -62,8 +63,8 @@ pub use player::{
 };
 pub use project::PlacementWarp;
 pub use project::{
-    Asset, AssetKind, BlockTag, HazardTag, ItemTag, Layer, Level, PowerUpStyle, Project, Style,
-    WarpTarget,
+    project_content_stamp, Asset, AssetKind, BlockTag, CartridgeSource, HazardTag, ItemTag, Layer,
+    Level, PowerUpStyle, Project, Style, WarpTarget,
 };
 pub use tools::execute_tool_json;
 pub use transition::{

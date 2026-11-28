@@ -296,6 +296,89 @@ pub fn sha256(data: &[u8]) -> String {
     hash.finish_hex()
 }
 
+/// Build durable cartridge identity for a saved creation. Does not store ROM bytes.
+pub fn cartridge_source_from_bytes(
+    bytes: &[u8],
+    filename: &str,
+    last_path: &str,
+) -> Result<crate::project::CartridgeSource, String> {
+    let report = inspect_nes(bytes, filename)?;
+    if !report.supported {
+        return Err(
+            "That file is not a supported cartridge with a complete length. It was not bound to this creation."
+                .into(),
+        );
+    }
+    let hint = std::path::Path::new(filename)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(filename)
+        .to_string();
+    Ok(crate::project::CartridgeSource {
+        sha256: report.sha256,
+        payload_sha256: report.payload_sha256,
+        format: report.format,
+        mapper: report.mapper,
+        prg_bytes: report.prg_bytes,
+        chr_bytes: report.chr_bytes,
+        mirroring: report.mirroring,
+        nes2: report.nes2,
+        trainer: report.trainer,
+        profile_id: report.profile_id,
+        profile_label: report.profile_label,
+        filename_hint: hint,
+        last_path: last_path.to_string(),
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CartridgeVerifyResult {
+    /// Digests match the saved identity (or first-time bind when no prior digest).
+    Matched(crate::project::CartridgeSource),
+    /// File is a cartridge, but not the one this creation recorded.
+    Mismatch {
+        expected_payload: String,
+        actual: crate::project::CartridgeSource,
+        detail: String,
+    },
+}
+
+/// Verify a user-supplied ROM against saved creation identity.
+/// Filename equality is never treated as proof.
+pub fn verify_cartridge_for_project(
+    project: &crate::project::Project,
+    bytes: &[u8],
+    filename: &str,
+    last_path: &str,
+) -> Result<CartridgeVerifyResult, String> {
+    let actual = cartridge_source_from_bytes(bytes, filename, last_path)?;
+    let expected = project.recorded_payload_sha256();
+    if expected.is_empty() {
+        // Legacy creation without a trusted fingerprint: first-time bind only.
+        return Ok(CartridgeVerifyResult::Matched(actual));
+    }
+    let matches = (!actual.payload_sha256.is_empty() && actual.payload_sha256 == expected)
+        || (!actual.sha256.is_empty() && actual.sha256 == expected);
+    if matches {
+        Ok(CartridgeVerifyResult::Matched(actual))
+    } else {
+        Ok(CartridgeVerifyResult::Mismatch {
+            detail: format!(
+                "This cartridge does not match the creation. Expected payload/file digest starting {}, got payload {} (file {}). The filename was ignored.",
+                expected.chars().take(12).collect::<String>(),
+                if actual.payload_sha256.is_empty() {
+                    "(none)".into()
+                } else {
+                    actual.payload_sha256.chars().take(12).collect::<String>()
+                },
+                actual.sha256.chars().take(12).collect::<String>()
+            ),
+            expected_payload: expected,
+            actual,
+        })
+    }
+}
+
 pub fn inspect_nes(bytes: &[u8], filename: &str) -> Result<CartridgeReport, String> {
     if bytes.is_empty() {
         return Err("The file is empty. Nothing was extracted.".into());
@@ -2175,5 +2258,88 @@ mod tests {
         assert!(goomba.tile_ids().contains(&0x70));
         assert!(goomba.frames.len() > 1);
         assert!(profile.candidates.iter().all(|c| c.character_id != "mario"));
+    }
+
+    #[test]
+    fn cartridge_identity_ignores_filename_and_rejects_mismatch() {
+        let rom_a = synthetic_fixture();
+        let rom_b = {
+            let mut bytes = synthetic_fixture();
+            // Flip one PRG byte so the payload digest differs.
+            if let Some(byte) = bytes.get_mut(32) {
+                *byte ^= 0xff;
+            }
+            bytes
+        };
+        let identity =
+            cartridge_source_from_bytes(&rom_a, "alpha.nes", "/tmp/alpha.nes").expect("identity");
+        assert!(!identity.payload_sha256.is_empty());
+        assert_eq!(identity.filename_hint, "alpha.nes");
+        assert_eq!(identity.last_path, "/tmp/alpha.nes");
+
+        let mut project = crate::project::Project::blank("restore");
+        project.cartridge_source = Some(identity.clone());
+        // Same bytes, different filename → still a match.
+        let matched = verify_cartridge_for_project(
+            &project,
+            &rom_a,
+            "totally-different-name.nes",
+            "/other/path.nes",
+        )
+        .expect("verify");
+        assert!(matches!(matched, CartridgeVerifyResult::Matched(_)));
+
+        let mismatched =
+            verify_cartridge_for_project(&project, &rom_b, "alpha.nes", "/tmp/alpha.nes")
+                .expect("verify");
+        match mismatched {
+            CartridgeVerifyResult::Mismatch {
+                expected_payload,
+                detail,
+                ..
+            } => {
+                assert_eq!(expected_payload, identity.payload_sha256);
+                assert!(detail.contains("does not match"));
+            }
+            CartridgeVerifyResult::Matched(_) => panic!("different payload must not match"),
+        }
+    }
+
+    #[test]
+    fn legacy_payload_tag_and_first_time_bind() {
+        let rom = synthetic_fixture();
+        let identity = cartridge_source_from_bytes(&rom, "legacy.nes", "").unwrap();
+        let mut legacy = crate::project::Project::blank("legacy");
+        // No cartridge_source — only a payload tag, as older Goomba saves do.
+        let sprite = nesticles_core_test_sprite(&identity.payload_sha256);
+        legacy.sprites.push(sprite);
+        assert!(legacy.needs_cartridge_session());
+        assert_eq!(legacy.recorded_payload_sha256(), identity.payload_sha256);
+        let ok = verify_cartridge_for_project(&legacy, &rom, "legacy.nes", "").unwrap();
+        assert!(matches!(ok, CartridgeVerifyResult::Matched(_)));
+
+        // Empty project with no fingerprint: first-time bind succeeds.
+        let blank = crate::project::Project::blank("fresh");
+        let first = verify_cartridge_for_project(&blank, &rom, "fresh.nes", "").unwrap();
+        assert!(matches!(first, CartridgeVerifyResult::Matched(_)));
+    }
+
+    fn nesticles_core_test_sprite(payload: &str) -> crate::anim::SpriteDef {
+        crate::anim::SpriteDef {
+            id: "sprite-goomba".into(),
+            name: "Goomba".into(),
+            tags: vec![
+                crate::reconstruct::TAG.into(),
+                format!("payload:{payload}"),
+            ],
+            w: 16,
+            h: 16,
+            origin_x: 0,
+            origin_y: 0,
+            anchors: Vec::new(),
+            frames: Vec::new(),
+            palette: Vec::new(),
+            schema: crate::anim::SCHEMA,
+        }
     }
 }
