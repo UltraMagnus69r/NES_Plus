@@ -17,8 +17,13 @@ use crate::anim::{self, Playback};
 use crate::codec::{decode_tile, Codec};
 use crate::detect::{self, RomFormat};
 use crate::pipeline::{Candidate, FrameDraft, TileSpot, SMB1_PAYLOAD_SHA256};
-use crate::pngutil::b64_encode;
+use crate::pngutil::{b64_decode, b64_encode};
 use crate::project::{nid, Asset, AssetKind, Project};
+
+/// Upper bound for a project JSON after Approve & Save.
+/// Matches content-package scale so embedded R4 reference images are allowed.
+/// The old 200_000 byte cap rejected legitimate creations and rolled Goomba back.
+const MAX_PUBLISH_PROJECT_BYTES: usize = 8_000_000;
 
 /// Owner ROM locations. The first is the other machine. The second is this one.
 /// A missing path is skipped. The file itself is never stored in the repository.
@@ -170,6 +175,10 @@ pub fn pose_frame<'a>(
 /// Write the assembled Goomba into the project. The ROM is not copied.
 /// The candidate status is left unchanged so the caller can record approval
 /// only after the project file is actually written.
+///
+/// Construction happens on a draft. The live project is unchanged until the
+/// draft passes validation, so a failed save check cannot erase a previously
+/// approved Goomba or other owner assets.
 pub fn publish_goomba(
     project: &mut Project,
     rom: &[u8],
@@ -187,7 +196,9 @@ pub fn publish_goomba(
     if walks < 2 {
         return Err("Goomba walk does not have two poses. Nothing was saved.".into());
     }
-    retire_previous(project);
+
+    let mut draft = project.clone();
+    retire_previous(&mut draft);
     let max_w = assembly
         .frames
         .iter()
@@ -200,21 +211,21 @@ pub fn publish_goomba(
         .map(|frame| frame.h)
         .max()
         .unwrap_or(16);
-    let sprite_id = anim::create_sprite(project, "Goomba", max_w, max_h)?;
+    let sprite_id = anim::create_sprite(&mut draft, "Goomba", max_w, max_h)?;
     let mut frame_ids = Vec::new();
     for frame in &assembly.frames {
         let asset_id = nid("asset-");
-        project.assets.push(picture_asset(
+        draft.assets.push(picture_asset(
             &asset_id,
             &format!("Goomba {}", frame.state),
             frame.w,
             frame.h,
             &frame.rgba,
         ));
-        let frame_id = anim::append_picture_frame(project, &sprite_id, &asset_id, frame.ticks)?;
+        let frame_id = anim::append_picture_frame(&mut draft, &sprite_id, &asset_id, frame.ticks)?;
         frame_ids.push(frame_id);
     }
-    if let Some(sprite) = project
+    if let Some(sprite) = draft
         .sprites
         .iter_mut()
         .find(|sprite| sprite.id == sprite_id)
@@ -231,7 +242,7 @@ pub fn publish_goomba(
         ];
         sprite.palette = palette.to_vec();
     }
-    let set_id = anim::create_set(project, "Goomba", &sprite_id)?;
+    let set_id = anim::create_set(&mut draft, "Goomba", &sprite_id)?;
     let mut walk_clip_id = String::new();
     let mut cursor = 0usize;
     let mut states: Vec<(String, Playback)> = Vec::new();
@@ -246,32 +257,38 @@ pub fn publish_goomba(
             .iter()
             .filter(|frame| frame.state == *state)
             .count();
-        let clip_id = anim::add_clip(project, &set_id, state)?;
+        let clip_id = anim::add_clip(&mut draft, &set_id, state)?;
         for offset in 0..count {
             let baked = &assembly.frames[cursor + offset];
             let frame_id = &frame_ids[cursor + offset];
-            anim::append_frame_to_clip(project, &set_id, &clip_id, frame_id, baked.ticks)?;
+            anim::append_frame_to_clip(&mut draft, &set_id, &clip_id, frame_id, baked.ticks)?;
         }
-        anim::set_playback(project, &set_id, &clip_id, *playback)?;
+        anim::set_playback(&mut draft, &set_id, &clip_id, *playback)?;
         if state == "walk" {
             walk_clip_id = clip_id;
         }
         cursor += count;
     }
     if walk_clip_id.is_empty() {
-        retire_previous(project);
         return Err(
-            "Goomba walk was not attached to the animation. The partial sprite was removed.".into(),
+            "Goomba walk was not attached to the animation. The project was left unchanged.".into(),
         );
     }
-    let text = serde_json::to_string(project).unwrap_or_default();
-    if text.contains('\u{1a}') || text.contains("sk-") || text.len() > 200_000 {
-        retire_previous(project);
+    // Default form so Create → Animate can select the sprite immediately.
+    anim::ensure_default_forms(&mut draft);
+    if !draft.forms.iter().any(|form| {
+        form.sprite_id == sprite_id && form.anim_set_id == set_id
+    }) {
         return Err(
-            "The project did not pass the save check. Goomba was removed and the cartridge was not stored."
+            "Goomba was assembled but no default form was created. The project was left unchanged."
                 .into(),
         );
     }
+
+    publish_safety_check(&draft)?;
+
+    // Commit only after the draft is complete and safe.
+    *project = draft;
     let defeat = assembly.frames.iter().any(|frame| frame.state == "defeat");
     let message = if defeat {
         format!(
@@ -292,6 +309,107 @@ pub fn publish_goomba(
         frame_ids,
         message,
     })
+}
+
+/// Reject cartridge bytes and secret-shaped credentials. Do not use a blunt
+/// substring search over base64 — that false-positive rejected real creations.
+pub fn publish_safety_check(project: &Project) -> Result<(), String> {
+    let text = serde_json::to_string(project).map_err(|err| {
+        format!("The project could not be serialized for the save check: {err}")
+    })?;
+    if text.len() > MAX_PUBLISH_PROJECT_BYTES {
+        return Err(format!(
+            "The project is {} bytes after Approve & Save, above the {} byte limit. Embedded references or other assets are too large. Goomba was not written; the previous project content was left unchanged. The cartridge was not stored.",
+            text.len(),
+            MAX_PUBLISH_PROJECT_BYTES
+        ));
+    }
+    if let Some(detail) = secret_shaped_credential(&text) {
+        return Err(format!(
+            "The project contained a secret-shaped credential ({detail}). Goomba was not written; the previous project content was left unchanged. The cartridge was not stored."
+        ));
+    }
+    if let Some(detail) = embedded_cartridge_bytes(project) {
+        return Err(format!(
+            "The project appeared to embed cartridge bytes ({detail}). Goomba was not written; the previous project content was left unchanged. The cartridge was not stored."
+        ));
+    }
+    Ok(())
+}
+
+fn secret_shaped_credential(text: &str) -> Option<&'static str> {
+    // OpenAI-style keys are `sk-` plus a long token. Random base64 often contains
+    // the three characters `sk-` without being a credential.
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i + 3 < bytes.len() {
+        if &bytes[i..i + 3] == b"sk-" {
+            let mut len = 0usize;
+            let mut j = i + 3;
+            while j < bytes.len() {
+                let c = bytes[j];
+                if c.is_ascii_alphanumeric() || c == b'_' || c == b'-' {
+                    len += 1;
+                    j += 1;
+                } else {
+                    break;
+                }
+            }
+            if len >= 16 {
+                return Some("sk-… token with 16+ characters");
+            }
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+    None
+}
+
+fn embedded_cartridge_bytes(project: &Project) -> Option<String> {
+    for asset in &project.assets {
+        for (label, blob) in [
+            ("rgba_base64", asset.rgba_base64.as_str()),
+            ("png_base64", asset.png_base64.as_str()),
+            ("wav_base64", asset.wav_base64.as_str()),
+        ] {
+            if blob.is_empty() {
+                continue;
+            }
+            if let Ok(bytes) = b64_decode(blob) {
+                if looks_like_ines_rom(&bytes) {
+                    return Some(format!(
+                        "asset '{}' field {label} looks like an iNES ROM ({} bytes)",
+                        asset.name,
+                        bytes.len()
+                    ));
+                }
+            }
+        }
+    }
+    for item in &project.asset_references {
+        if item.png_base64.is_empty() {
+            continue;
+        }
+        if let Ok(bytes) = b64_decode(&item.png_base64) {
+            if looks_like_ines_rom(&bytes) {
+                return Some(format!(
+                    "embedded reference looks like an iNES ROM ({} bytes)",
+                    bytes.len()
+                ));
+            }
+        }
+    }
+    None
+}
+
+fn looks_like_ines_rom(bytes: &[u8]) -> bool {
+    bytes.len() >= 16
+        && bytes[0] == b'N'
+        && bytes[1] == b'E'
+        && bytes[2] == b'S'
+        && bytes[3] == 0x1a
+        && bytes.len() >= 16 + 16_384
 }
 
 /// One baked picture per source row. The Goomba path adds the mirrored walk.
@@ -752,9 +870,22 @@ mod tests {
         let mut project = Project::blank("Goomba");
         let published = publish_goomba(&mut project, &bytes, &goomba, &WARM).unwrap();
         let text = serde_json::to_string(&project).unwrap();
-        assert!(text.len() < 200_000);
-        assert!(!text.contains('\u{1a}'));
-        assert!(!text.contains("sk-"));
+        assert!(text.len() < MAX_PUBLISH_PROJECT_BYTES);
+        assert!(secret_shaped_credential(&text).is_none());
+        assert!(embedded_cartridge_bytes(&project).is_none());
+        assert!(
+            project.forms.iter().any(|form| {
+                form.sprite_id == published.sprite_id && form.anim_set_id == published.set_id
+            }),
+            "Approve must create a default form for Create → Animate"
+        );
+        let set = project
+            .anim_sets
+            .iter()
+            .find(|set| set.id == published.set_id)
+            .unwrap();
+        assert!(set.clips.iter().any(|clip| clip.name == "walk"));
+        assert!(set.clips.iter().any(|clip| clip.name == "defeat"));
         let loaded = crate::blueprint::load_project_json(&text).unwrap();
         let pose_a = anim::present(&loaded, &published.set_id, "walk", 1, 0);
         let pose_b = anim::present(&loaded, &published.set_id, "walk", 1, 8);
@@ -787,7 +918,199 @@ mod tests {
         let imported_b = anim::present(&imported, &set.id, "walk", 1, 8);
         assert_ne!(imported_a.rgba, imported_b.rgba);
         let package_text = crate::pipeline::package_json(&package).unwrap();
-        assert!(!package_text.contains("sk-"));
-        assert!(package_text.len() < 200_000);
+        assert!(secret_shaped_credential(&package_text).is_none());
+        assert!(package_text.len() < MAX_PUBLISH_PROJECT_BYTES);
+    }
+
+    #[test]
+    fn short_sk_substring_in_base64_is_not_treated_as_a_secret() {
+        // The old check used text.contains("sk-") and false-positived on base64.
+        assert!(secret_shaped_credential("rgba:abcsk-def").is_none());
+        assert!(secret_shaped_credential("sk-short").is_none());
+        // Build the long token at runtime so the source does not look like a credential.
+        let long = format!("sk-{}", "a".repeat(20));
+        assert!(secret_shaped_credential(&format!("prefix {long} tail")).is_some());
+    }
+
+    #[test]
+    fn publish_safety_allows_large_embedded_reference_under_package_cap() {
+        let mut project = Project::blank("refs");
+        // ~300 KB of embedded reference bytes — above the old 200_000 JSON cap,
+        // well under the package-aligned publish limit.
+        let pngish = vec![0xABu8; 220_000];
+        project.asset_references.push(crate::ref_intel::AssetReference {
+            id: "ref-1".into(),
+            asset_id: "sprite-pending".into(),
+            title: "sheet".into(),
+            notes: String::new(),
+            source_kind: crate::ref_intel::ReferenceSourceKind::LocalFile,
+            source_url: String::new(),
+            source_hint: "sheet.png".into(),
+            confidence: crate::ref_intel::ReferenceConfidence::Observed,
+            png_base64: b64_encode(&pngish),
+            content_sha256: String::new(),
+            width: 64,
+            height: 64,
+            embedded: true,
+            added_at: String::new(),
+            active: true,
+        });
+        let text = serde_json::to_string(&project).unwrap();
+        assert!(text.len() > 200_000, "fixture must exceed the old brittle cap");
+        assert!(text.len() < MAX_PUBLISH_PROJECT_BYTES);
+        publish_safety_check(&project).expect("large embedded reference must be allowed");
+    }
+
+    #[test]
+    fn publish_safety_rejects_embedded_ines_rom_bytes() {
+        let mut project = Project::blank("rom-leak");
+        let mut rom = vec![0x4E, 0x45, 0x53, 0x1A, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        rom.extend(std::iter::repeat(0).take(16_384 + 8192));
+        project.assets.push(picture_asset(
+            "asset-rom",
+            "leaked",
+            8,
+            8,
+            &rom[..64], // wrong path — put full ROM in rgba_base64 below
+        ));
+        project.assets[0].rgba_base64 = b64_encode(&rom);
+        let err = publish_safety_check(&project).unwrap_err();
+        assert!(err.contains("cartridge bytes") || err.contains("iNES"));
+        assert!(err.contains("left unchanged"));
+    }
+
+    #[test]
+    fn failed_publish_does_not_remove_a_previously_approved_goomba() {
+        let Ok(bytes) = read_owner_smb1() else {
+            eprintln!(
+                "ROM-dependent test skipped: owner ROM was not found. No ROM was downloaded."
+            );
+            return;
+        };
+        let session = propose_session(&bytes, "cartridge.nes", &[], &[]).unwrap();
+        let goomba = session
+            .candidates
+            .iter()
+            .find(|candidate| candidate.character_id == "goomba")
+            .unwrap()
+            .clone();
+        let mut project = Project::blank("Goomba");
+        let first = publish_goomba(&mut project, &bytes, &goomba, &WARM).unwrap();
+        let before_sprites = project.sprites.len();
+        let before_forms = project.forms.len();
+        let before_id = first.sprite_id.clone();
+
+        // Force the next draft to fail safety by planting an iNES blob afterward
+        // is not enough — inject into a copy used only for the failing attempt:
+        // publish builds from the live project, so plant the ROM leak first, then
+        // attempt republish; draft clones the leak and must fail without commit.
+        let mut rom = vec![0x4E, 0x45, 0x53, 0x1A, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        rom.extend(std::iter::repeat(0).take(16_384 + 8192));
+        project.assets.push(Asset {
+            id: "asset-leak".into(),
+            name: "leak".into(),
+            kind: AssetKind::Enemy,
+            style_id: String::new(),
+            w: 8,
+            h: 8,
+            rgba_base64: b64_encode(&rom),
+            png_base64: String::new(),
+            wav_base64: String::new(),
+            solid: false,
+            cue: String::new(),
+            item_tag: Default::default(),
+            block_tag: Default::default(),
+            hazard_tag: Default::default(),
+            warp: None,
+        });
+        let err = publish_goomba(&mut project, &bytes, &goomba, &WARM).unwrap_err();
+        assert!(
+            err.contains("left unchanged") || err.contains("cartridge"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(project.sprites.len(), before_sprites);
+        assert_eq!(project.forms.len(), before_forms);
+        assert!(
+            project.sprites.iter().any(|sprite| sprite.id == before_id),
+            "previously approved Goomba must survive a failed republish"
+        );
+    }
+
+    #[test]
+    fn repeated_approval_is_idempotent_and_keeps_one_goomba() {
+        let Ok(bytes) = read_owner_smb1() else {
+            eprintln!(
+                "ROM-dependent test skipped: owner ROM was not found. No ROM was downloaded."
+            );
+            return;
+        };
+        let session = propose_session(&bytes, "cartridge.nes", &[], &[]).unwrap();
+        let goomba = session
+            .candidates
+            .iter()
+            .find(|candidate| candidate.character_id == "goomba")
+            .unwrap()
+            .clone();
+        let mut project = Project::blank("Goomba");
+        // Preload a large embedded reference (R4) that used to trip the 200 KB cap.
+        let pngish = vec![0x11u8; 220_000];
+        project.asset_references.push(crate::ref_intel::AssetReference {
+            id: "ref-big".into(),
+            asset_id: "pending".into(),
+            title: "reference".into(),
+            notes: String::new(),
+            source_kind: crate::ref_intel::ReferenceSourceKind::LocalFile,
+            source_url: String::new(),
+            source_hint: "ref.png".into(),
+            confidence: crate::ref_intel::ReferenceConfidence::Observed,
+            png_base64: b64_encode(&pngish),
+            content_sha256: String::new(),
+            width: 128,
+            height: 128,
+            embedded: true,
+            added_at: String::new(),
+            active: true,
+        });
+        let first = publish_goomba(&mut project, &bytes, &goomba, &WARM).unwrap();
+        let second = publish_goomba(&mut project, &bytes, &goomba, &WARM).unwrap();
+        let goomba_sprites: Vec<_> = project
+            .sprites
+            .iter()
+            .filter(|sprite| sprite.tags.iter().any(|tag| tag == TAG))
+            .collect();
+        assert_eq!(goomba_sprites.len(), 1);
+        assert_eq!(goomba_sprites[0].id, second.sprite_id);
+        assert_ne!(first.sprite_id, second.sprite_id);
+        assert!(project.forms.iter().any(|form| form.sprite_id == second.sprite_id));
+        let set = project
+            .anim_sets
+            .iter()
+            .find(|set| set.id == second.set_id)
+            .unwrap();
+        let walk = set.clips.iter().find(|clip| clip.name == "walk").unwrap();
+        let defeat = set.clips.iter().find(|clip| clip.name == "defeat").unwrap();
+        assert_eq!(walk.playback, Playback::Loop);
+        assert_eq!(defeat.playback, Playback::Once);
+        // Create dropdown discovery: sprite name is present for selection.
+        assert!(project.sprites.iter().any(|sprite| sprite.name == "Goomba"));
+        // Save / reopen without ROM.
+        let text = serde_json::to_string(&project).unwrap();
+        let loaded = crate::blueprint::load_project_json(&text).unwrap();
+        let pose = anim::present(&loaded, &second.set_id, "walk", 1, 0);
+        assert!(!pose.missing);
+        assert!(!pose.rgba.is_empty());
+        // Reconnecting ROM must not be required to keep authored frames; publishing
+        // again with the same ROM replaces via retire_previous by design (idempotent
+        // single Goomba), and does not invent a second registry.
+        let again = publish_goomba(&mut project, &bytes, &goomba, &WARM).unwrap();
+        assert_eq!(
+            project
+                .sprites
+                .iter()
+                .filter(|sprite| sprite.tags.iter().any(|tag| tag == TAG))
+                .count(),
+            1
+        );
+        assert_eq!(again.set_id.is_empty(), false);
     }
 }

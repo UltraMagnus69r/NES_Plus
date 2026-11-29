@@ -18,7 +18,28 @@ Roadmap milestone R5 from [UNMAKER_FIRST_ROADMAP.md](UNMAKER_FIRST_ROADMAP.md).
 
 **R4.3:** OWNER ACCEPTED (2026-11-28 America/Chicago) — 7/7 owner manual checks  
 **R5:** Implemented; owner acceptance pending  
+**R5.1:** Review→Create publishing correction implemented (owner-discovered blocker). Owner acceptance still pending for R5 overall.  
 **R6:** NOT STARTED
+
+## R5.1 — Review-to-Create publishing correction
+
+Owner acceptance testing found Approve & Save Goomba failing with:
+
+> The project did not pass the save check. Goomba was removed and the cartridge was not stored.
+
+**Root cause:** `publish_goomba` validated the whole project JSON with a 200_000-byte cap and a blunt `contains("sk-")` scan, then called `retire_previous` before that check. Projects with R4 embedded references exceeded 200 KB; the check rolled back the draft and could erase a previously approved Goomba. Create → Animate then had nothing to list.
+
+**Repair (D-018):**
+
+- Build on a draft; commit only after `publish_safety_check` passes (failed checks leave the live project unchanged).
+- Size limit aligned with package scale (8_000_000 bytes).
+- Credential scan requires `sk-` plus 16+ token characters (base64 `sk-` substrings are not secrets).
+- Reject decoded iNES ROM blobs in assets / embedded references.
+- Always create a Default `SpriteForm` via `ensure_default_forms`.
+- On success, select the sprite and open Create → Animate.
+- Approve button uses Design Language 2.0 capsule tones (Blue Ready / Yellow Processing / Green Saved / Red Failed) instead of flat Nesticles red.
+
+Evidence: `docs/handoffs/evidence/r51-review-to-create/` (framebuffer / env harness; not mouse clicks).
 
 ## Existing architecture audit (KEEP / REPAIR / EXTEND / REPLACE)
 

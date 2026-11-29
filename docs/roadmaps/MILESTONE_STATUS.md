@@ -15,6 +15,7 @@ Updated **2026-11-28** (America/Chicago) after **R4.3 OWNER ACCEPTED** (7/7 manu
 | R4 — Reference intelligence and AI integration | **OWNER ACCEPTED** (2026-11-28 America/Chicago), including R4.1 / R4.2 after nine acceptance checks. Live OpenAI, physical 4K, and exhaustive formats stay unverified. See `docs/roadmaps/R4_REFERENCE_INTELLIGENCE.md`. |
 | R4.3 — Workspace Startup Selection | **OWNER ACCEPTED** (2026-11-28 America/Chicago) after 7/7 owner manual checks. See `docs/roadmaps/R4_3_WORKSPACE_STARTUP.md`. |
 | R5 — Complete animation and creation studio | **Implemented** on `cursor/r5-animation-creation-studio`. Frames, clips, forms, timing, origins, anchors, live preview. Owner acceptance pending. See `docs/roadmaps/R5_ANIMATION_CREATION_STUDIO.md`. |
+| R5.1 — Review-to-Create publishing correction | **Implemented** on the same R5 branch (owner-discovered blocker during R5 acceptance). Approve & Save now survives embedded references, creates Default form, and lands in Create → Animate. Owner acceptance of R5 still pending. |
 | R6 and later functional milestones | Not accepted. Not authorized. Not started. |
 | Historical Phase 9.1 | Not accepted. |
 | Historical Phases 10–20 | Suspended. |

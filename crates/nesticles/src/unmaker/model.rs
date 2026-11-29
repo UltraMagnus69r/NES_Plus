@@ -262,6 +262,8 @@ pub struct StudioState {
     /// Compact Discover reconstruction preview (drawer / window). Ignored when the
     /// side inspector fits; kept across resize so selection and open/close survive.
     pub discover_preview_open: bool,
+    /// Approve & Save control state on Review (Ready / Processing / Saved / Failed).
+    pub approve_action: ApproveActionState,
 }
 
 impl Default for StudioState {
@@ -286,6 +288,7 @@ impl Default for StudioState {
             preview_playing: false,
             preview_elapsed: 0,
             discover_preview_open: false,
+            approve_action: ApproveActionState::Ready,
         }
     }
 }
@@ -503,6 +506,30 @@ pub fn character_sheet(
 
 pub fn approve_label(name: &str) -> String {
     format!("Approve & Save {name}")
+}
+
+/// Visual + label state for the single Review Approve & Save control.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ApproveActionState {
+    Ready,
+    Processing,
+    Saved,
+    Failed(String),
+}
+
+impl ApproveActionState {
+    pub fn button_label(&self, name: &str) -> String {
+        match self {
+            Self::Ready => approve_label(name),
+            Self::Processing => format!("Saving {name}…"),
+            Self::Saved => format!("{name} saved"),
+            Self::Failed(_) => format!("Retry Approve & Save {name}"),
+        }
+    }
+
+    pub fn is_clickable(&self) -> bool {
+        !matches!(self, Self::Processing)
+    }
 }
 
 pub fn save_status_line(saved: bool) -> &'static str {
@@ -1230,6 +1257,16 @@ mod tests {
         assert_eq!(sheet.forms[0].states[1].frames, 1);
         assert!(!sheet.forms[0].states[1].looping);
         assert_eq!(approve_label(&sheet.name), "Approve & Save Goomba");
+        assert_eq!(
+            ApproveActionState::Ready.button_label("Goomba"),
+            "Approve & Save Goomba"
+        );
+        assert_eq!(
+            ApproveActionState::Saved.button_label("Goomba"),
+            "Goomba saved"
+        );
+        assert!(ApproveActionState::Ready.is_clickable());
+        assert!(!ApproveActionState::Processing.is_clickable());
         assert_eq!(save_status_line(false), "Not saved yet.");
         let saved = character_sheet(candidate, Some(&discovery), true).unwrap();
         assert!(saved.saved);
