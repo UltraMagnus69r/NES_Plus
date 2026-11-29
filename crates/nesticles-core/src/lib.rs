@@ -32,13 +32,16 @@ pub mod transition;
 pub mod wav;
 
 pub use anim::{
-    add_clip, add_part, append_frame_to_clip, apply_standard_fallbacks, asset_image,
-    bind_blueprint, bind_player, check_canvas, clip_finished, composite, create_set, create_sprite,
-    delete_clip_frame, delete_frame, duplicate_frame, duplicate_part, enemy_pose, grid_parts,
-    missing_states, move_part, player_pose, present, rename_clip, reorder_clip, resolve_clip,
-    sample, select_frame, set_clip_facing, set_clip_ticks, set_for_blueprint, set_for_player,
-    set_part_layer, set_playback, slice_grid, write_project, Anchor, AnimHistory, AnimSet, Clip,
-    Part, Playback, PoseClock, Present, Slice, SpriteDef, SpriteFrame, SCHEMA,
+    add_anchor, add_clip, add_part, append_frame_to_clip, apply_standard_fallbacks, asset_image,
+    bind_blueprint, bind_player, center_frame_on_origin, check_canvas, clip_finished,
+    clip_total_ticks, composite, create_form, create_set, create_sprite, delete_anchor, delete_clip,
+    delete_clip_frame, delete_form, delete_frame, duplicate_clip, duplicate_form, duplicate_frame,
+    duplicate_part, enemy_pose, ensure_default_forms, grid_parts, missing_states, move_part,
+    player_pose, present, rename_anchor, rename_clip, rename_form, reorder_clip, resolve_clip,
+    sample, select_frame, set_anchor, set_clip_facing, set_clip_ticks, set_for_blueprint,
+    set_for_player, set_frame_ticks, set_origin, set_part_layer, set_playback, slice_grid,
+    stamp_frame_pixel, write_project, Anchor, AnimHistory, AnimSet, Clip, FormAuthorship, Part,
+    Playback, PoseClock, Present, Slice, SpriteDef, SpriteForm, SpriteFrame, SCHEMA,
 };
 pub use audio::{decode_brr, decode_dpcm_levels, decode_gb_wave, AudioHit};
 pub use blueprint::{

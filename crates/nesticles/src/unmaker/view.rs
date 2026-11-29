@@ -4,10 +4,11 @@
 //! character, and the preview does not play them as an animation.
 
 use super::model::{
-    approve_feedback, approve_label, character_sheet, continue_available, discover_goomba,
-    gallery_card, gallery_items, ignore_feedback, issue_queue, label_for_state, preview_policy,
+    approve_feedback, character_sheet, continue_available, discover_goomba, gallery_card,
+    gallery_items, ignore_feedback, issue_queue, label_for_state, preview_policy,
     reconstructed_frame_count, restore_feedback, review_tile_rgba, save_status_line, skip_feedback,
-    Group, IssueCard, ReviewPalette, Stage, StudioState, StudioTool, NOT_RECONSTRUCTED,
+    ApproveActionState, Group, IssueCard, ReviewPalette, Stage, StudioState, StudioTool,
+    NOT_RECONSTRUCTED,
 };
 use crate::app::NestApp;
 use crate::design;
@@ -18,6 +19,7 @@ use eframe::egui::{
     TextureOptions, Vec2,
 };
 use nesticles_core::codec::{decode_tile, Codec};
+use nesticles_core::ensure_default_forms;
 use nesticles_core::pipeline::{
     approve_candidate, fail_candidate, ignore_candidate, inspect_nes, job_cancel, puzzle_from,
     reinspect, restore_candidate, FailReason, SMB1_PAYLOAD_SHA256,
@@ -2439,14 +2441,46 @@ impl NestApp {
                 ui.label(
                     "The 8-frame interval is the graphics-handler test, not a filmed measurement.",
                 );
-                if ui
-                    .add(design::primary_widget(&approve_label(&sheet.name)))
-                    .on_hover_text(
-                        "Writes the assembled walk and defeat into this project. The cartridge is not stored.",
-                    )
-                    .clicked()
-                {
-                    self.publish_selected_goomba();
+                if sheet.saved && self.studio.state.approve_action == ApproveActionState::Ready {
+                    self.studio.state.approve_action = ApproveActionState::Saved;
+                }
+                let approve_state = if sheet.saved
+                    && !matches!(
+                        self.studio.state.approve_action,
+                        ApproveActionState::Failed(_) | ApproveActionState::Processing
+                    ) {
+                    ApproveActionState::Saved
+                } else {
+                    self.studio.state.approve_action.clone()
+                };
+                let label = approve_state.button_label(&sheet.name);
+                let tone = match &approve_state {
+                    ApproveActionState::Ready => design::CapsuleTone::Blue,
+                    ApproveActionState::Processing => design::CapsuleTone::Yellow,
+                    ApproveActionState::Saved => design::CapsuleTone::Green,
+                    ApproveActionState::Failed(_) => design::CapsuleTone::Red,
+                };
+                let width = (label.chars().count() as f32 * 9.0 + 46.0).max(220.0);
+                let hover = match &approve_state {
+                    ApproveActionState::Saved => {
+                        "Already saved in this project. Click again to republish the same Goomba."
+                    }
+                    ApproveActionState::Failed(err) => err.as_str(),
+                    ApproveActionState::Processing => "Writing the sprite into the project…",
+                    ApproveActionState::Ready => {
+                        "Writes the assembled walk and defeat into this project. The cartridge is not stored."
+                    }
+                };
+                ui.add_enabled_ui(approve_state.is_clickable(), |ui| {
+                    if design::capsule_button(ui, &label, None, width, 48.0, tone)
+                        .on_hover_text(hover)
+                        .clicked()
+                    {
+                        self.publish_selected_goomba();
+                    }
+                });
+                if let ApproveActionState::Failed(err) = &self.studio.state.approve_action {
+                    ui.colored_label(studio::unmaker_red(), err);
                 }
                 if let Some(assembly) = self.assemble_goomba(session) {
                     self.draw_assembly(ui, ctx, &assembly);
@@ -2609,9 +2643,12 @@ impl NestApp {
     }
 
     pub(crate) fn publish_selected_goomba(&mut self) {
+        self.studio.state.approve_action = ApproveActionState::Processing;
         let Some(bytes) = self.rom.as_ref().map(|rom| rom.bytes.clone()) else {
-            self.studio.state.notice = "Open the cartridge before saving a Goomba.".into();
-            self.status = self.studio.state.notice.clone();
+            let err = "Open the cartridge before saving a Goomba.".to_string();
+            self.studio.state.approve_action = ApproveActionState::Failed(err.clone());
+            self.studio.state.notice = err.clone();
+            self.status = err;
             return;
         };
         let Some(candidate) = self.extract.session.as_ref().and_then(|session| {
@@ -2621,8 +2658,10 @@ impl NestApp {
                 .find(|candidate| candidate.character_id == "goomba")
                 .cloned()
         }) else {
-            self.studio.state.notice = "There is no Goomba candidate to save.".into();
-            self.status = self.studio.state.notice.clone();
+            let err = "There is no Goomba candidate to save.".to_string();
+            self.studio.state.approve_action = ApproveActionState::Failed(err.clone());
+            self.studio.state.notice = err.clone();
+            self.status = err;
             return;
         };
         let palette = self.studio.state.review_palette.colors();
@@ -2633,10 +2672,16 @@ impl NestApp {
             &palette,
         ) {
             Ok(published) => {
+                ensure_default_forms(&mut self.project);
                 self.sprite_id = Some(published.sprite_id.clone());
                 self.set_id = Some(published.set_id.clone());
                 self.clip_id = Some(published.walk_clip_id.clone());
                 self.frame_id = published.frame_ids.first().cloned();
+                // Make the sprite selectable in Create → Animate without restart.
+                self.studio.state.stage = Stage::Create;
+                self.studio.state.create_animate = true;
+                self.studio.state.tool = None;
+                self.studio.state.selected = Some(published.sprite_id.clone());
                 let path = self.goomba_save_path();
                 if let Some(parent) = path.parent() {
                     let _ = std::fs::create_dir_all(parent);
@@ -2661,7 +2706,6 @@ impl NestApp {
                             item.status = nesticles_core::pipeline::ReviewStatus::Approved;
                         }
                     }
-                    self.studio.state.selected = Some(published.sprite_id.clone());
                     let mut notice =
                         format!("{} Saved to {}.", published.message, path.display());
                     if rewired > 0 {
@@ -2669,18 +2713,26 @@ impl NestApp {
                             " Rewired {rewired} reference association(s) onto the saved sprite."
                         ));
                     }
+                    notice.push_str(" Open Create → Animate to edit Walk and Defeat.");
                     self.studio.state.notice = notice;
+                    self.studio.state.approve_action = ApproveActionState::Saved;
                 } else {
+                    // In-memory publish succeeded; file write did not. Keep the sprite
+                    // available in Create, but do not claim disk persistence.
                     self.studio.state.notice = format!(
                         "{} The project file was not written, so reopen will not find it yet.",
                         published.message
+                    );
+                    self.studio.state.approve_action = ApproveActionState::Failed(
+                        "Sprite is in this session, but the project file was not written.".into(),
                     );
                 }
                 self.status = self.studio.state.notice.clone();
             }
             Err(err) => {
-                self.studio.state.notice = err;
-                self.status = self.studio.state.notice.clone();
+                self.studio.state.approve_action = ApproveActionState::Failed(err.clone());
+                self.studio.state.notice = err.clone();
+                self.status = err;
             }
         }
     }
@@ -3283,6 +3335,40 @@ impl NestApp {
             return;
         }
         if tour == "home" {
+            return;
+        }
+        // R5 shot harness: open Create → Animate without inventing a cartridge.
+        // Pair with NESTICLES_PROJECT so sprites/clips are already in memory.
+        if tour == "animate" || tour == "create" {
+            self.workspace = Workspace::Unmaker;
+            self.studio.state.stage = Stage::Create;
+            self.studio.state.create_animate = tour == "animate";
+            ensure_default_forms(&mut self.project);
+            let prefer = std::env::var("NESTICLES_R2_POSE").unwrap_or_else(|_| "walk".into());
+            let pick_clip = |set: &nesticles_core::anim::AnimSet| {
+                set.clips
+                    .iter()
+                    .find(|clip| clip.name.eq_ignore_ascii_case(&prefer))
+                    .or_else(|| set.clips.iter().find(|clip| clip.name == "walk"))
+                    .or_else(|| set.clips.first())
+                    .map(|clip| clip.id.clone())
+            };
+            if let Some(form) = self.project.forms.first() {
+                self.form_id = Some(form.id.clone());
+                self.sprite_id = Some(form.sprite_id.clone());
+                self.set_id = Some(form.anim_set_id.clone());
+                self.clip_id = self
+                    .project
+                    .anim_sets
+                    .iter()
+                    .find(|set| set.id == form.anim_set_id)
+                    .and_then(pick_clip);
+            } else if let Some(set) = self.project.anim_sets.first() {
+                self.set_id = Some(set.id.clone());
+                self.sprite_id = Some(set.sprite_id.clone());
+                self.clip_id = pick_clip(set);
+            }
+            self.anim_playing = true;
             return;
         }
         let Some(path) = std::env::var("NESTICLES_ROM").ok() else {

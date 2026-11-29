@@ -12,11 +12,12 @@ Presentation / shell milestone stacked on accepted R4 (including R4.1 / R4.2). N
 | Automated tests | Passing (core 195; nesticles 78 + 1 ignored) |
 | GUI framebuffer evidence | `docs/handoffs/evidence/r43-workspace-startup/` |
 | Owner acceptance | **PENDING** |
-| R5 | **NOT STARTED** |
+| R5 | See `R5_ANIMATION_CREATION_STUDIO.md` — separate milestone |
 
 **R4:** OWNER ACCEPTED (2026-11-28 America/Chicago) — includes R4.1 / R4.2 after nine acceptance checks; live OpenAI, physical 4K, and exhaustive formats remain unverified  
 **R4.3:** IMPLEMENTED — owner acceptance pending  
-**R5:** NOT AUTHORIZED
+**R4.3:** OWNER ACCEPTED (2026-11-28 America/Chicago, 7/7 checks)  
+**R5:** Authorized separately — see `R5_ANIMATION_CREATION_STUDIO.md`
 
 ## Product
 

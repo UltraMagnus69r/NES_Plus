@@ -1,0 +1,194 @@
+{
+  "name": "R5 Synthetic Critter",
+  "assets": [
+    {
+      "id": "walk-a",
+      "name": "Walk A",
+      "kind": "enemy",
+      "w": 16,
+      "h": 16,
+      "rgba_base64": "tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/7RaKP+0Wij/tFoo/w==",
+      "png_base64": "",
+      "wav_base64": "",
+      "solid": false,
+      "cue": "",
+      "item_tag": "auto",
+      "block_tag": "auto",
+      "hazard_tag": "auto"
+    },
+    {
+      "id": "walk-b",
+      "name": "Walk B",
+      "kind": "enemy",
+      "w": 16,
+      "h": 16,
+      "rgba_base64": "yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/8huMv/IbjL/yG4y/w==",
+      "png_base64": "",
+      "wav_base64": "",
+      "solid": false,
+      "cue": "",
+      "item_tag": "auto",
+      "block_tag": "auto",
+      "hazard_tag": "auto"
+    },
+    {
+      "id": "defeat",
+      "name": "Defeat",
+      "kind": "enemy",
+      "w": 16,
+      "h": 16,
+      "rgba_base64": "eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/3hGHv94Rh7/eEYe/w==",
+      "png_base64": "",
+      "wav_base64": "",
+      "solid": false,
+      "cue": "",
+      "item_tag": "auto",
+      "block_tag": "auto",
+      "hazard_tag": "auto"
+    }
+  ],
+  "levels": [],
+  "sprites": [
+    {
+      "id": "spr-synth",
+      "name": "Synth Critter",
+      "tags": [
+        "user-authored",
+        "synthetic"
+      ],
+      "w": 16,
+      "h": 16,
+      "origin_x": 8,
+      "origin_y": 16,
+      "anchors": [
+        {
+          "name": "feet",
+          "x": 8,
+          "y": 16
+        },
+        {
+          "name": "grip",
+          "x": 8,
+          "y": 4
+        }
+      ],
+      "frames": [
+        {
+          "id": "frm-walk-a",
+          "parts": [
+            {
+              "id": "prt-a",
+              "asset_id": "walk-a",
+              "x": 0,
+              "y": 0,
+              "z": 0,
+              "visible": true,
+              "flip_x": false,
+              "flip_y": false,
+              "src_x": 0,
+              "src_y": 0,
+              "src_w": 0,
+              "src_h": 0
+            }
+          ],
+          "ticks": 8
+        },
+        {
+          "id": "frm-walk-b",
+          "parts": [
+            {
+              "id": "prt-b",
+              "asset_id": "walk-b",
+              "x": 0,
+              "y": 0,
+              "z": 0,
+              "visible": true,
+              "flip_x": false,
+              "flip_y": false,
+              "src_x": 0,
+              "src_y": 0,
+              "src_w": 0,
+              "src_h": 0
+            }
+          ],
+          "ticks": 8
+        },
+        {
+          "id": "frm-defeat",
+          "parts": [
+            {
+              "id": "prt-d",
+              "asset_id": "defeat",
+              "x": 0,
+              "y": 0,
+              "z": 0,
+              "visible": true,
+              "flip_x": false,
+              "flip_y": false,
+              "src_x": 0,
+              "src_y": 0,
+              "src_w": 0,
+              "src_h": 0
+            }
+          ],
+          "ticks": 8
+        }
+      ],
+      "palette": [],
+      "schema": 1
+    }
+  ],
+  "anim_sets": [
+    {
+      "id": "aset-synth",
+      "name": "Synth",
+      "sprite_id": "spr-synth",
+      "clips": [
+        {
+          "id": "clip-walk",
+          "name": "walk",
+          "frame_ids": [
+            "frm-walk-a",
+            "frm-walk-b"
+          ],
+          "ticks": [
+            8,
+            8
+          ],
+          "playback": "loop",
+          "facing": 0
+        },
+        {
+          "id": "clip-defeat",
+          "name": "defeat",
+          "frame_ids": [
+            "frm-defeat"
+          ],
+          "ticks": [
+            12
+          ],
+          "playback": "once",
+          "facing": 0
+        }
+      ],
+      "fallbacks": []
+    }
+  ],
+  "forms": [
+    {
+      "id": "form-default",
+      "name": "Default",
+      "character_key": "synth critter",
+      "sprite_id": "spr-synth",
+      "anim_set_id": "aset-synth",
+      "authorship": "user_authored"
+    }
+  ],
+  "styles": [
+    {
+      "id": "style-orig",
+      "name": "Original",
+      "source": "original"
+    }
+  ]
+}

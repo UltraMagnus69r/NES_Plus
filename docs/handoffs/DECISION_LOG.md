@@ -157,5 +157,25 @@
 - Alternatives: Remember last workspace. Separate executables. Always prompt to save/discard when switching. Invent a new CLI deep-link surface.
 - Decision: Every normal launch shows `ShellSurface::StartupSelection` with UnMake and Make cards. Menu → Choose Workspace returns to that surface while keeping project/ROM/extract/dirty memory. Existing `NESTICLES_R1_TOUR` / `NESTICLES_PROJECT` / `NESTICLES_STYLE_OPEN` paths bypass the chooser and stay documented as harness/direct-open — not production deep links. No remember-last-workspace.
 - Rationale: Matches R4.3 product copy while preserving R4.2 in-workspace chips and dirty conventions only when an action would truly replace work.
-- Consequences: Fresh launches always choose. Session banner appears after Choose Workspace. R5 stays unauthorized.
-- Status: Implemented on `cursor/r43-workspace-startup`. Owner acceptance pending.
+- Consequences: Fresh launches always choose. Session banner appears after Choose Workspace.
+- Status: Implemented on `cursor/r43-workspace-startup`. **R4.3 OWNER ACCEPTED 2026-11-28** (7/7 owner manual checks).
+
+## D-017 — R5 forms extend SpriteDef/AnimSet without a second engine
+
+- Date: 2026-11-28
+- Problem: Roadmap R5 requires editing frames, clips, forms, timing, origins, and anchors with live preview. Forms were not a first-class project field.
+- Alternatives: Treat each SpriteDef as an implicit form only. Build a parallel animation database. Store forms only in UI session memory.
+- Decision: Add `Project.forms: Vec<SpriteForm>` pointing at existing `sprite_id` + `anim_set_id`. Authorship distinguishes verified extracted vs user-authored vs unresolved. `ensure_default_forms` synthesizes Default forms for older projects. Duplicate form clones sprite frames and anim set with new ids and user-authored labeling. Extend `AnimHistory` to include forms. Keep `present` / `PoseClock` as the single playback path.
+- Rationale: Matches the architecture contract (clips → form → character) without inventing a second sampler or competing asset store.
+- Consequences: Old JSON without `forms` still opens. R5 authoring persists through save/reopen. R6 gameplay attachment remains out of scope.
+- Status: Implemented on `cursor/r5-animation-creation-studio`. Owner acceptance pending.
+
+## D-018 — Approve & Save uses draft-then-commit publish safety
+
+- Date: 2026-11-28
+- Problem: During R5 acceptance, Approve & Save Goomba failed with “The project did not pass the save check. Goomba was removed…”. Create → Animate then had no Goomba. The post-publish check used a 200_000-byte whole-JSON cap and a blunt `contains("sk-")` scan after `retire_previous` had already removed any prior Goomba.
+- Alternatives: Keep the 200 KB cap and tell owners not to embed references. Drop all publish safety checks. Validate only the new Goomba assets and ignore the rest of the project.
+- Decision: Construct the published Goomba on a cloned draft. Run `publish_safety_check` (package-aligned 8_000_000 byte limit; `sk-` plus 16+ token characters; decoded iNES ROM blobs rejected). Commit the draft only on success so a failed check leaves the live project unchanged. Always `ensure_default_forms`. On UI success, select the sprite and open Create → Animate. Style Approve with Design Language 2.0 capsule tones (Ready/Processing/Saved/Failed).
+- Rationale: R4 embedded references are legitimate project content; they must not block Goomba publish or destroy a previously approved sprite. Secrets and cartridge bytes still must not be stored.
+- Consequences: Large but valid projects publish. False-positive `sk-` substrings in base64 no longer roll back Goomba. Idempotent re-approval still retires prior `r2-goomba` tags and keeps a single Goomba. R6 remains unauthorized.
+- Status: Implemented on `cursor/r5-animation-creation-studio` as R5.1. Owner R5 acceptance still pending.

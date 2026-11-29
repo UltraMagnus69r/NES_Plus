@@ -2,17 +2,22 @@
 //! The decisions live in `nesticles_core::anim`. This file only draws them.
 
 use super::{serif, NestApp, PlayState};
+use super::unmaker::Stage;
 use crate::studio::{self, UnmakerView};
-use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, TextureOptions, Vec2};
+use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Sense, TextureOptions, Vec2};
 use nesticles_core::anim::{Playback, PoseClock};
 use nesticles_core::codec::indices_to_rgba;
 use nesticles_core::project::nid;
 use nesticles_core::{
-    add_clip, add_part, append_frame_to_clip, apply_standard_fallbacks, bind_blueprint,
-    bind_player, composite, create_set, create_sprite, delete_clip_frame, duplicate_frame,
-    duplicate_part, move_part, present, reorder_clip, select_frame, set_clip_ticks, set_part_layer,
-    slice_grid, AnimSet, SpriteDef, TILE,
+    add_anchor, add_clip, add_part, append_frame_to_clip, apply_standard_fallbacks, bind_blueprint,
+    bind_player, center_frame_on_origin, clip_total_ticks, composite, create_form, create_set,
+    create_sprite, delete_anchor, delete_clip, delete_clip_frame, delete_form, duplicate_clip,
+    duplicate_form, duplicate_frame, duplicate_part, ensure_default_forms, move_part, present,
+    rename_anchor, rename_clip, rename_form, reorder_clip, select_frame, set_anchor, set_clip_ticks,
+    set_origin, set_part_layer, slice_grid, stamp_frame_pixel, AnimSet, FormAuthorship, SpriteDef,
+    SpriteForm, TILE,
 };
+use super::PixelTool;
 
 pub fn advance_anim(play: &mut PlayState) {
     let snap = {
@@ -405,7 +410,19 @@ impl NestApp {
     }
 
     pub(crate) fn animate_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ensure_default_forms(&mut self.project);
+        self.sync_form_selection();
         self.advance_preview(ctx);
+        ui.label(
+            RichText::new("Animation & Creation Studio")
+                .font(serif(22.0))
+                .color(studio::ink()),
+        );
+        ui.label(
+            "Edit frames, clips, forms, timing, origins, and anchors. The preview uses the same sampler as Play.",
+        );
+        self.form_selector_row(ui);
+        self.clip_selector_row(ui);
         ui.horizontal_wrapped(|ui| {
             if crate::design::soft_button(ui, "New animation").clicked() {
                 self.new_animation();
@@ -416,17 +433,28 @@ impl NestApp {
                     .desired_width(140.0),
             );
             if ui
-                .button("New state")
+                .button("New clip")
                 .on_hover_text("Add a named clip such as idle, walk, or jump.")
                 .clicked()
             {
                 self.new_clip();
+            }
+            if crate::design::soft_button(ui, "Duplicate clip").clicked() {
+                self.duplicate_selected_clip();
+            }
+            if crate::design::soft_button(ui, "Delete clip").clicked() {
+                self.delete_selected_clip();
             }
             if crate::design::soft_button(ui, "Play").clicked() {
                 self.anim_playing = true;
             }
             if crate::design::soft_button(ui, "Pause").clicked() {
                 self.anim_playing = false;
+            }
+            if crate::design::soft_button(ui, "Stop").clicked() {
+                self.anim_playing = false;
+                self.preview_clock.elapsed = 0;
+                self.preview_accum = 0.0;
             }
             if crate::design::soft_button(ui, "Restart").clicked() {
                 self.preview_clock.elapsed = 0;
@@ -449,6 +477,15 @@ impl NestApp {
             if crate::design::soft_button(ui, "Double speed").clicked() {
                 self.anim_speed = 2.0;
             }
+            ui.checkbox(&mut self.show_anim_markers, "Show markers");
+            ui.checkbox(&mut self.onion_skin, "Onion skin");
+            if ui
+                .button("Open reference")
+                .on_hover_text("R4 reference compare. Returns here without discarding edits.")
+                .clicked()
+            {
+                self.open_reference_from_anim();
+            }
             if ui
                 .button("Open in Maker Engine")
                 .on_hover_text("The animation stays in this project. Assign it to a Blueprint there.")
@@ -459,8 +496,128 @@ impl NestApp {
                 self.status = "The animation is already in this project. Choose it on the Player Blueprint, or select a placed part.".into();
             }
         });
-        ui.label("Preview speed does not change the stored tick durations.");
+        ui.label("Preview speed does not change the stored tick durations (60 Hz ticks).");
         self.preview_canvas(ui, ctx);
+    }
+
+    fn form_selector_row(&mut self, ui: &mut egui::Ui) {
+        ensure_default_forms(&mut self.project);
+        let forms: Vec<(String, String, String)> = self
+            .project
+            .forms
+            .iter()
+            .map(|form| {
+                (
+                    form.id.clone(),
+                    form.name.clone(),
+                    form.authorship.label().to_string(),
+                )
+            })
+            .collect();
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Form");
+            let mut choice = self.form_id.clone().unwrap_or_default();
+            egui::ComboBox::from_id_salt("form-pick")
+                .selected_text(
+                    forms
+                        .iter()
+                        .find(|(id, _, _)| id == &choice)
+                        .map(|(_, name, auth)| format!("{name} · {auth}"))
+                        .unwrap_or_else(|| "Choose a form".into()),
+                )
+                .show_ui(ui, |ui| {
+                    for (id, name, auth) in &forms {
+                        ui.selectable_value(&mut choice, id.clone(), format!("{name} · {auth}"));
+                    }
+                });
+            if Some(choice.clone()) != self.form_id && !choice.is_empty() {
+                self.select_form(&choice);
+            }
+            if crate::design::soft_button(ui, "New form").clicked() {
+                self.new_user_form();
+            }
+            if crate::design::soft_button(ui, "Duplicate form").clicked() {
+                self.duplicate_selected_form();
+            }
+            if crate::design::soft_button(ui, "Delete form").clicked() {
+                self.delete_selected_form();
+            }
+        });
+    }
+
+    fn clip_selector_row(&mut self, ui: &mut egui::Ui) {
+        let Some(set_id) = self.set_id.clone() else {
+            return;
+        };
+        let clips: Vec<(String, String, Playback, u32)> = self
+            .project
+            .anim_sets
+            .iter()
+            .find(|set| set.id == set_id)
+            .map(|set| {
+                set.clips
+                    .iter()
+                    .map(|clip| {
+                        (
+                            clip.id.clone(),
+                            clip.name.clone(),
+                            clip.playback,
+                            clip_total_ticks(clip),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Clip");
+            let mut choice = self.clip_id.clone().unwrap_or_default();
+            egui::ComboBox::from_id_salt("clip-pick-row")
+                .selected_text(
+                    clips
+                        .iter()
+                        .find(|(id, _, _, _)| id == &choice)
+                        .map(|(_, name, playback, ticks)| {
+                            format!("{name} · {} · {ticks} ticks", playback.label())
+                        })
+                        .unwrap_or_else(|| "Choose a clip".into()),
+                )
+                .show_ui(ui, |ui| {
+                    for (id, name, playback, ticks) in &clips {
+                        ui.selectable_value(
+                            &mut choice,
+                            id.clone(),
+                            format!("{name} · {} · {ticks} ticks", playback.label()),
+                        );
+                    }
+                });
+            if Some(choice.clone()) != self.clip_id && !choice.is_empty() {
+                self.clip_id = Some(choice);
+                self.preview_clock = PoseClock::default();
+            }
+            if let Some(clip_id) = self.clip_id.clone() {
+                if let Some(clip) = self
+                    .project
+                    .anim_sets
+                    .iter_mut()
+                    .find(|set| set.id == set_id)
+                    .and_then(|set| set.clips.iter_mut().find(|clip| clip.id == clip_id))
+                {
+                    let before = clip.name.clone();
+                    ui.add(
+                        egui::TextEdit::singleline(&mut clip.name)
+                            .desired_width(120.0)
+                            .hint_text("Rename clip"),
+                    );
+                    if clip.name != before {
+                        if clip.name.trim().is_empty() {
+                            clip.name = before;
+                        } else {
+                            self.dirty = true;
+                        }
+                    }
+                }
+            }
+        });
     }
 
     fn advance_preview(&mut self, ctx: &egui::Context) {
@@ -484,7 +641,7 @@ impl NestApp {
             ui.label("Create an animation to preview it.");
             return;
         };
-        let clip_name = self
+        let clip_meta = self
             .project
             .anim_sets
             .iter()
@@ -494,8 +651,37 @@ impl NestApp {
                     .iter()
                     .find(|clip| Some(&clip.id) == self.clip_id.as_ref())
             })
-            .map(|clip| clip.name.clone())
+            .map(|clip| (clip.name.clone(), clip.playback, clip_total_ticks(clip)));
+        let clip_name = clip_meta
+            .as_ref()
+            .map(|(name, _, _)| name.clone())
             .unwrap_or_else(|| self.clip_name.clone());
+        if self.onion_skin && self.preview_clock.elapsed > 0 {
+            let ghost = present(
+                &self.project,
+                &set_id,
+                &clip_name,
+                1,
+                self.preview_clock.elapsed.saturating_sub(1),
+            );
+            if !ghost.rgba.is_empty() {
+                let color = egui::ColorImage::from_rgba_unmultiplied(
+                    [ghost.w as usize, ghost.h as usize],
+                    &ghost.rgba,
+                );
+                let tex = ctx.load_texture("anim-onion", color, TextureOptions::NEAREST);
+                let zoom = self.anim_zoom;
+                let size = Vec2::new(ghost.w as f32 * zoom, ghost.h as f32 * zoom);
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                checker(ui.painter(), rect, zoom);
+                ui.painter().image(
+                    tex.id(),
+                    rect,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 90),
+                );
+            }
+        }
         let shown = present(
             &self.project,
             &set_id,
@@ -518,7 +704,7 @@ impl NestApp {
         let tex = ctx.load_texture("anim-preview", color, TextureOptions::NEAREST);
         let zoom = self.anim_zoom;
         let size = Vec2::new(shown.w as f32 * zoom, shown.h as f32 * zoom);
-        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
         checker(ui.painter(), rect, zoom);
         ui.painter().image(
             tex.id(),
@@ -526,13 +712,100 @@ impl NestApp {
             Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
             Color32::WHITE,
         );
+        if let Some(sprite_id) = self.sprite_id.clone() {
+            if let Some(sprite) = self
+                .project
+                .sprites
+                .iter()
+                .find(|sprite| sprite.id == sprite_id)
+            {
+                if self.show_anim_markers {
+                    let origin = rect.min
+                        + Vec2::new(sprite.origin_x as f32 * zoom, sprite.origin_y as f32 * zoom);
+                    ui.painter().circle_stroke(
+                        origin,
+                        5.0,
+                        egui::Stroke::new(2.0_f32, studio::clay()),
+                    );
+                    ui.painter().line_segment(
+                        [origin - Vec2::new(6.0, 0.0), origin + Vec2::new(6.0, 0.0)],
+                        egui::Stroke::new(1.5_f32, studio::clay()),
+                    );
+                    ui.painter().line_segment(
+                        [origin - Vec2::new(0.0, 6.0), origin + Vec2::new(0.0, 6.0)],
+                        egui::Stroke::new(1.5_f32, studio::clay()),
+                    );
+                    for anchor in &sprite.anchors {
+                        let point =
+                            rect.min + Vec2::new(anchor.x as f32 * zoom, anchor.y as f32 * zoom);
+                        let selected = anchor.name.eq_ignore_ascii_case(&self.anchor_name);
+                        let color = if selected {
+                            studio::amber()
+                        } else {
+                            studio::ink()
+                        };
+                        ui.painter().circle_filled(point, 3.5, color);
+                        ui.painter().text(
+                            point + Vec2::new(5.0, -8.0),
+                            egui::Align2::LEFT_BOTTOM,
+                            &anchor.name,
+                            FontId::proportional(11.0),
+                            color,
+                        );
+                    }
+                }
+                if response.dragged() && self.show_anim_markers {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        let local = ((pos - rect.min) / zoom).round();
+                        let x = local.x as i32;
+                        let y = local.y as i32;
+                        if ui.input(|input| input.modifiers.shift) {
+                            if self.anim_dragging
+                                || response.drag_started()
+                            {
+                                if !self.anim_dragging {
+                                    self.remember_anim();
+                                    self.anim_dragging = true;
+                                }
+                            }
+                            let _ = set_origin(&mut self.project, &sprite_id, x, y);
+                            self.dirty = true;
+                        } else if !self.anchor_name.is_empty() {
+                            if response.drag_started() {
+                                self.remember_anim();
+                                self.anim_dragging = true;
+                            }
+                            let _ = set_anchor(
+                                &mut self.project,
+                                &sprite_id,
+                                &self.anchor_name,
+                                x,
+                                y,
+                            );
+                            self.dirty = true;
+                        }
+                    }
+                }
+                if response.drag_stopped() {
+                    self.anim_dragging = false;
+                }
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.add(egui::Slider::new(&mut self.anim_zoom, 1.0..=24.0).text("zoom"));
+        });
+        let loop_note = clip_meta
+            .as_ref()
+            .map(|(_, playback, ticks)| format!("{} · {ticks} ticks total", playback.label()))
+            .unwrap_or_default();
         ui.label(format!(
-            "{}   frame {}   tick {}   {}× speed",
+            "{}   frame {}   tick {}   {}× speed   {loop_note}",
             shown.clip_name,
             shown.frame_index + 1,
             self.preview_clock.elapsed,
             self.anim_speed
         ));
+        ui.label("Drag an anchor to move it. Shift-drag sets the origin. Markers can be hidden.");
     }
 
     fn new_animation(&mut self) {
@@ -542,10 +815,19 @@ impl NestApp {
         self.remember_anim();
         match create_set(&mut self.project, "Animation", &sprite) {
             Ok(id) => {
-                self.set_id = Some(id);
+                self.set_id = Some(id.clone());
+                ensure_default_forms(&mut self.project);
+                if let Some(form) = self
+                    .project
+                    .forms
+                    .iter()
+                    .find(|form| form.anim_set_id == id)
+                {
+                    self.form_id = Some(form.id.clone());
+                }
                 self.unmaker = UnmakerView::Animate;
                 self.touch_anim();
-                self.status = "New animation. Add a state, then add frames.".into();
+                self.status = "New animation. Add a clip, then add frames.".into();
             }
             Err(err) => self.status = err,
         }
@@ -562,10 +844,164 @@ impl NestApp {
                 self.clip_id = Some(id);
                 self.preview_clock.elapsed = 0;
                 self.touch_anim();
-                self.status = format!("Added the {} state.", self.clip_name.trim());
+                self.status = format!("Added the {} clip.", self.clip_name.trim());
             }
             Err(err) => self.status = err,
         }
+    }
+
+    fn duplicate_selected_clip(&mut self) {
+        let (Some(set_id), Some(clip_id)) = (self.set_id.clone(), self.clip_id.clone()) else {
+            self.status = "Select a clip to duplicate.".into();
+            return;
+        };
+        self.remember_anim();
+        match duplicate_clip(&mut self.project, &set_id, &clip_id) {
+            Ok(id) => {
+                self.clip_id = Some(id);
+                self.touch_anim();
+                self.status = "Duplicated the clip. Frame references are shared until you edit artwork.".into();
+            }
+            Err(err) => self.status = err,
+        }
+    }
+
+    fn delete_selected_clip(&mut self) {
+        let (Some(set_id), Some(clip_id)) = (self.set_id.clone(), self.clip_id.clone()) else {
+            return;
+        };
+        self.remember_anim();
+        match delete_clip(&mut self.project, &set_id, &clip_id) {
+            Ok(()) => {
+                self.clip_id = None;
+                self.touch_anim();
+                self.status = "Deleted the clip.".into();
+            }
+            Err(err) => self.status = err,
+        }
+    }
+
+    fn sync_form_selection(&mut self) {
+        ensure_default_forms(&mut self.project);
+        if let Some(form_id) = self.form_id.clone() {
+            if let Some(form) = self.project.forms.iter().find(|form| form.id == form_id) {
+                self.sprite_id = Some(form.sprite_id.clone());
+                self.set_id = Some(form.anim_set_id.clone());
+                return;
+            }
+        }
+        if let Some(set_id) = self.set_id.clone() {
+            if let Some(form) = self
+                .project
+                .forms
+                .iter()
+                .find(|form| form.anim_set_id == set_id)
+            {
+                self.form_id = Some(form.id.clone());
+                self.sprite_id = Some(form.sprite_id.clone());
+                return;
+            }
+        }
+        if let Some(form) = self.project.forms.first() {
+            self.select_form(&form.id.clone());
+        }
+    }
+
+    fn select_form(&mut self, form_id: &str) {
+        let Some(form) = self.project.forms.iter().find(|form| form.id == form_id) else {
+            return;
+        };
+        self.form_id = Some(form.id.clone());
+        self.sprite_id = Some(form.sprite_id.clone());
+        self.set_id = Some(form.anim_set_id.clone());
+        self.clip_id = self
+            .project
+            .anim_sets
+            .iter()
+            .find(|set| set.id == form.anim_set_id)
+            .and_then(|set| set.clips.first().map(|clip| clip.id.clone()));
+        self.preview_clock = PoseClock::default();
+        self.frame_id = None;
+    }
+
+    fn new_user_form(&mut self) {
+        let Some(sprite) = self.sprite_id.clone().or_else(|| self.ensure_sprite()) else {
+            return;
+        };
+        let set_id = match self.set_id.clone() {
+            Some(id) => id,
+            None => match create_set(&mut self.project, "Animation", &sprite) {
+                Ok(id) => {
+                    self.set_id = Some(id.clone());
+                    id
+                }
+                Err(err) => {
+                    self.status = err;
+                    return;
+                }
+            },
+        };
+        self.remember_anim();
+        let key = self
+            .project
+            .sprites
+            .iter()
+            .find(|item| item.id == sprite)
+            .map(|item| item.name.to_ascii_lowercase())
+            .unwrap_or_default();
+        match create_form(&mut self.project, "Alternate", &key, &sprite, &set_id) {
+            Ok(id) => {
+                self.form_id = Some(id);
+                self.touch_anim();
+                self.status =
+                    "Created a user-authored form. It is not labeled as extracted content.".into();
+            }
+            Err(err) => self.status = err,
+        }
+    }
+
+    fn duplicate_selected_form(&mut self) {
+        let Some(form_id) = self.form_id.clone() else {
+            self.status = "Select a form to duplicate.".into();
+            return;
+        };
+        self.remember_anim();
+        match duplicate_form(&mut self.project, &form_id) {
+            Ok(id) => {
+                self.select_form(&id);
+                self.touch_anim();
+                self.status =
+                    "Duplicated the form with independent sprite frames. Labeled user-authored."
+                        .into();
+            }
+            Err(err) => self.status = err,
+        }
+    }
+
+    fn delete_selected_form(&mut self) {
+        let Some(form_id) = self.form_id.clone() else {
+            return;
+        };
+        self.remember_anim();
+        match delete_form(&mut self.project, &form_id) {
+            Ok(()) => {
+                self.form_id = None;
+                self.sync_form_selection();
+                self.touch_anim();
+                self.status = "Removed the form record. Sprite and animation data were kept.".into();
+            }
+            Err(err) => self.status = err,
+        }
+    }
+
+    fn open_reference_from_anim(&mut self) {
+        self.studio.state.stage = Stage::Create;
+        self.studio.state.create_animate = true;
+        self.open_reference_workspace();
+        self.studio.state.notice =
+            "Opened R4 reference compare. Close the tool or return to Create → Animate to continue editing."
+                .into();
+        self.status = self.studio.state.notice.clone();
     }
 
     pub(crate) fn anim_timeline(&mut self, ui: &mut egui::Ui) {
@@ -792,15 +1228,7 @@ impl NestApp {
                 if origin_gesture {
                     self.remember_anim();
                 }
-                if let Some(sprite) = self
-                    .project
-                    .sprites
-                    .iter_mut()
-                    .find(|sprite| sprite.id == sprite_id)
-                {
-                    sprite.origin_x = origin_x;
-                    sprite.origin_y = origin_y;
-                }
+                let _ = set_origin(&mut self.project, &sprite_id, origin_x, origin_y);
                 self.dirty = true;
             }
             if let Some((feet_x0, feet_y0)) = feet0 {
@@ -818,24 +1246,24 @@ impl NestApp {
                     if feet_gesture {
                         self.remember_anim();
                     }
-                    if let Some(feet) = self
-                        .project
-                        .sprites
-                        .iter_mut()
-                        .find(|sprite| sprite.id == sprite_id)
-                        .and_then(|sprite| {
-                            sprite
-                                .anchors
-                                .iter_mut()
-                                .find(|anchor| anchor.name == "feet")
-                        })
-                    {
-                        feet.x = feet_x;
-                        feet.y = feet_y;
-                    }
+                    let _ = set_anchor(&mut self.project, &sprite_id, "feet", feet_x, feet_y);
                     self.dirty = true;
                 }
             }
+            self.anchor_editor(ui, &sprite_id);
+            ui.horizontal_wrapped(|ui| {
+                if crate::design::soft_button(ui, "Center on origin").clicked() {
+                    let frame = self.current_frame(&sprite_id);
+                    self.remember_anim();
+                    match center_frame_on_origin(&mut self.project, &sprite_id, &frame) {
+                        Ok(()) => {
+                            self.touch_anim();
+                            self.status = "Centered frame artwork on the origin.".into();
+                        }
+                        Err(err) => self.status = err,
+                    }
+                }
+            });
             ui.label("Sheet slice");
             ui.horizontal_wrapped(|ui| {
                 ui.add(
@@ -861,6 +1289,31 @@ impl NestApp {
             });
             ui.label("Palette indices are not reconstructed from baked colors.");
         }
+        ui.separator();
+        self.form_inspector(ui);
+        ui.separator();
+        ui.label(RichText::new("Pixel tool").font(serif(18.0)));
+        ui.horizontal(|ui| {
+            if ui
+                .selectable_label(self.pixel_tool == PixelTool::Pencil, "Pencil")
+                .clicked()
+            {
+                self.pixel_tool = PixelTool::Pencil;
+            }
+            if ui
+                .selectable_label(self.pixel_tool == PixelTool::Eraser, "Eraser")
+                .clicked()
+            {
+                self.pixel_tool = PixelTool::Eraser;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.color_edit_button_srgba_unmultiplied(&mut self.pixel_rgba);
+            if crate::design::soft_button(ui, "Stamp at 0,0").clicked() {
+                self.stamp_selected_pixel(0, 0);
+            }
+        });
+        ui.label("Stamps the selected piece. Shared artwork is copy-on-write.");
         ui.separator();
         ui.label(RichText::new("Piece").font(serif(18.0)));
         ui.horizontal_wrapped(|ui| {
@@ -1061,6 +1514,130 @@ impl NestApp {
             if crate::design::soft_button(ui, "Slice selected sheet").on_hover_text("Cut the selected picture into frames. You can still move the pieces afterward.").clicked() {
                 self.slice_selected();
             }
+        }
+    }
+
+    fn form_inspector(&mut self, ui: &mut egui::Ui) {
+        ensure_default_forms(&mut self.project);
+        ui.label(RichText::new("Form").font(serif(18.0)));
+        let Some(form_id) = self.form_id.clone() else {
+            ui.label("No form selected. Open an animation to synthesize Default.");
+            return;
+        };
+        if let Some(form) = self
+            .project
+            .forms
+            .iter_mut()
+            .find(|form| form.id == form_id)
+        {
+            let before = form.name.clone();
+            ui.label("Name");
+            ui.text_edit_singleline(&mut form.name);
+            if form.name != before {
+                if form.name.trim().is_empty() {
+                    form.name = before;
+                } else {
+                    self.dirty = true;
+                }
+            }
+            ui.label(format!("Authorship: {}", form.authorship.label()));
+            if !form.character_key.is_empty() {
+                ui.label(format!("Character key: {}", form.character_key));
+            }
+        }
+    }
+
+    fn anchor_editor(&mut self, ui: &mut egui::Ui, sprite_id: &str) {
+        ui.label(RichText::new("Anchors").font(serif(16.0)));
+        let anchors: Vec<(String, i32, i32)> = self
+            .project
+            .sprites
+            .iter()
+            .find(|sprite| sprite.id == sprite_id)
+            .map(|sprite| {
+                sprite
+                    .anchors
+                    .iter()
+                    .map(|anchor| (anchor.name.clone(), anchor.x, anchor.y))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (name, x0, y0) in &anchors {
+            ui.horizontal(|ui| {
+                let selected = self.anchor_name.eq_ignore_ascii_case(name);
+                if ui.selectable_label(selected, name).clicked() {
+                    self.anchor_name = name.clone();
+                }
+                let mut x = *x0;
+                let mut y = *y0;
+                let rx = ui.add(egui::DragValue::new(&mut x).prefix("x "));
+                let ry = ui.add(egui::DragValue::new(&mut y).prefix("y "));
+                if x != *x0 || y != *y0 {
+                    if rx.drag_started() || ry.drag_started() {
+                        self.remember_anim();
+                    }
+                    let _ = set_anchor(&mut self.project, sprite_id, name, x, y);
+                    self.dirty = true;
+                }
+                if ui.small_button("✕").on_hover_text("Delete anchor").clicked() {
+                    self.remember_anim();
+                    match delete_anchor(&mut self.project, sprite_id, name) {
+                        Ok(()) => {
+                            if self.anchor_name.eq_ignore_ascii_case(name) {
+                                self.anchor_name.clear();
+                            }
+                            self.dirty = true;
+                        }
+                        Err(err) => self.status = err,
+                    }
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.anchor_name)
+                    .desired_width(100.0)
+                    .hint_text("Anchor name"),
+            );
+            if crate::design::soft_button(ui, "Add anchor").clicked() {
+                let name = self.anchor_name.clone();
+                self.remember_anim();
+                match add_anchor(&mut self.project, sprite_id, &name, 0, 0) {
+                    Ok(()) => {
+                        self.dirty = true;
+                        self.status = format!("Added anchor {name}.");
+                    }
+                    Err(err) => self.status = err,
+                }
+            }
+        });
+    }
+
+    fn stamp_selected_pixel(&mut self, local_x: i32, local_y: i32) {
+        let (Some(sprite), Some(part)) = (self.sprite_id.clone(), self.part_id.clone()) else {
+            self.status = "Select a piece on the canvas first.".into();
+            return;
+        };
+        let frame = self.current_frame(&sprite);
+        let rgba = match self.pixel_tool {
+            PixelTool::Pencil => self.pixel_rgba,
+            PixelTool::Eraser => [0, 0, 0, 0],
+        };
+        self.remember_anim();
+        match stamp_frame_pixel(
+            &mut self.project,
+            &sprite,
+            &frame,
+            &part,
+            local_x,
+            local_y,
+            rgba,
+        ) {
+            Ok(()) => {
+                self.touch_anim();
+                self.status = "Stamped a pixel. Shared artwork was copied when needed.".into();
+            }
+            Err(err) => self.status = err,
         }
     }
 
